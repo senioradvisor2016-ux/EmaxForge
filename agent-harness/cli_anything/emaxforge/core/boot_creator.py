@@ -31,6 +31,14 @@ BOOT_SIGS_BY_SIZE = {
     962: (0xD7, 0xAD),
 }
 VALID_BOOT_SIGS = set(BOOT_SIGS_BY_SIZE.values())
+# Exact EMXP template sizes in bytes (they don't divide evenly by 1 MB)
+VALID_BYTE_SIZES = {
+    96:  100528128,
+    239: 250398720,
+    481: 503900160,
+    633: 663302144,
+    962: 1007765504,
+}
 FAT_OFFSET         = 0x400       # 1024
 CATALOG_OFFSET     = 0x1000      # 4096
 CATALOG_ENTRY_SIZE = 0x40        # 64 bytes
@@ -226,13 +234,6 @@ def verify_boot_disk(disk_path: str) -> dict:
     })
 
     # 5. File size — EMXP sizes don't divide evenly by 1MB, use known byte sizes
-    VALID_BYTE_SIZES = {
-        96:  100528128,   # Exact EMXP template sizes (verified)
-        239: 250398720,
-        481: 503900160,
-        633: 663302144,
-        962: 1007765504,
-    }
     size_bytes = len(data)
     size_ok = size_bytes in VALID_BYTE_SIZES.values()
     size_mb = next((k for k, v in VALID_BYTE_SIZES.items() if v == size_bytes), size_bytes // (1024 * 1024))

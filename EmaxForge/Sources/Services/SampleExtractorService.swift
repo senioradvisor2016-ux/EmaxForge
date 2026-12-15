@@ -198,23 +198,11 @@ actor SampleExtractorService {
     
     /// Find CLI script location
     private func findCLIScript() -> String {
-        // Try common locations
-        let candidates = [
-            // Workspace root
-            FileManager.default.currentDirectoryPath + "/cli-extract-sample.swift",
-            // Parent directory
-            FileManager.default.currentDirectoryPath + "/../cli-extract-sample.swift",
-            // EmaxForge directory
-            FileManager.default.homeDirectoryForCurrentUser.path + "/clawd/EmaxForge/cli-extract-sample.swift"
-        ]
-        
-        for path in candidates {
-            if FileManager.default.fileExists(atPath: path) {
-                return path
-            }
+        if let url = ResourceLocator.scriptURL("cli-extract-sample.swift") {
+            return url.path
         }
-        
-        return candidates.last!
+        // Not found: return the last searched location so the error names a concrete path
+        return ResourceLocator.scriptDirectories.last!.appendingPathComponent("cli-extract-sample.swift").path
     }
     
     /// Parse JSON output from CLI tool

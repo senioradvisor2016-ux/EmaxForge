@@ -115,19 +115,11 @@ actor SampleTrimmerService {
     
     /// Find CLI script location
     private func findCLIScript() -> String {
-        let candidates = [
-            FileManager.default.currentDirectoryPath + "/cli-trim-sample.swift",
-            FileManager.default.currentDirectoryPath + "/../cli-trim-sample.swift",
-            FileManager.default.homeDirectoryForCurrentUser.path + "/clawd/EmaxForge/cli-trim-sample.swift"
-        ]
-        
-        for path in candidates {
-            if FileManager.default.fileExists(atPath: path) {
-                return path
-            }
+        if let url = ResourceLocator.scriptURL("cli-trim-sample.swift") {
+            return url.path
         }
-        
-        return candidates.last!
+        // Not found: return the last searched location so the error names a concrete path
+        return ResourceLocator.scriptDirectories.last!.appendingPathComponent("cli-trim-sample.swift").path
     }
     
     /// Parse JSON output from CLI tool

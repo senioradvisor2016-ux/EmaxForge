@@ -17,7 +17,7 @@ import os
 from pathlib import Path
 
 TEMPLATE_DIR = Path(__file__).parents[4] / "EmaxForge" / "Resources" / "bootable_templates"
-_TEMPLATE_SIZE_MAP = {96: "EMAXII_IMAGE_096.EZ2", 239: "EMAXII_IMAGE_239.EZ2",
+_TEMPLATE_SIZE_MAP = {96: "EMAXII_IMAGE_96.EZ2", 239: "EMAXII_IMAGE_239.EZ2",
                       481: "EMAXII_IMAGE_481.EZ2", 633: "EMAXII_IMAGE_633.EZ2",
                       962: "EMAXII_IMAGE_962.EZ2"}
 
@@ -156,14 +156,16 @@ class TestBootDiskVerification(unittest.TestCase):
         tmpl_name = _TEMPLATE_SIZE_MAP.get(size_mb)
         if tmpl_name and TEMPLATE_DIR.exists():
             tmpl_path = TEMPLATE_DIR / tmpl_name
-            if tmpl_path.exists():
+            # Skip 0-byte placeholders and un-pulled Git LFS pointer files
+            if tmpl_path.exists() and tmpl_path.stat().st_size > 4096:
                 tmp = tempfile.NamedTemporaryFile(suffix=".hda", delete=False)
                 tmp.write(tmpl_path.read_bytes())
                 tmp.close()
                 return Path(tmp.name)
 
-        # Fallback: synthetic
-        size_bytes = size_mb * 1024 * 1024
+        # Fallback: synthetic, with the exact EMXP byte size so the size check passes
+        from cli_anything.emaxforge.core.boot_creator import VALID_BYTE_SIZES
+        size_bytes = VALID_BYTE_SIZES.get(size_mb, size_mb * 1024 * 1024)
         data = bytearray(size_bytes)
         data[0x1FE] = 0x78
         data[0x1FF] = 0x82

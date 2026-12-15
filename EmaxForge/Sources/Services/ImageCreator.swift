@@ -162,9 +162,8 @@ class ImageCreator {
             return try? Data(contentsOf: url)
         }
         // 2. Fallback: source Resources/ directory (for development)
-        let devPath = FileManager.default.homeDirectoryForCurrentUser
-            .appendingPathComponent("clawd/EmaxForge/EmaxForge/Resources/\(name).\(ext)")
-        if let data = try? Data(contentsOf: devPath) {
+        if let devPath = ResourceLocator.resourceURL("\(name).\(ext)"),
+           let data = try? Data(contentsOf: devPath) {
             print("⚠️  Loaded \(name).\(ext) from dev Resources/ (not bundled)")
             return data
         }
@@ -209,15 +208,10 @@ class ImageCreator {
             throw CreatorError.unsupportedSize
         }
         
-        // Try to find template in Resources/bootable_templates/
-        let templatePath = FileManager.default.homeDirectoryForCurrentUser
-            .appendingPathComponent("clawd/EmaxForge/EmaxForge/Resources/bootable_templates/\(templateFilename)")
-        
-        // Guard: file must exist AND be non-empty.
-        // Zero-byte placeholder files (96/633/962 MB) exist on disk but are not usable templates.
-        let templateSize = (try? FileManager.default.attributesOfItem(atPath: templatePath.path)[.size] as? Int) ?? 0
-        guard FileManager.default.fileExists(atPath: templatePath.path) && templateSize > 0 else {
-            print("⚠️  Template not found or empty (\(templateSize) bytes): \(templatePath.path)")
+        // Find template in Resources/bootable_templates/ (app bundle or source tree).
+        // Zero-byte placeholder files (96/633/962 MB) are skipped by ResourceLocator.
+        guard let templatePath = ResourceLocator.resourceURL("bootable_templates/\(templateFilename)") else {
+            print("⚠️  Template not found or empty. Searched:\n\(ResourceLocator.searchedLocations(for: "bootable_templates/\(templateFilename)"))")
             print("   Falling back to old buildFromScratch method...")
             return try createBootableImageLegacy(at: destinationURL, sizeMB: sizeMB, osFileURL: osFileURL)
         }
@@ -423,13 +417,9 @@ class ImageCreator {
             throw CreatorError.unsupportedSize
         }
         
-        let templatePath = FileManager.default.homeDirectoryForCurrentUser
-            .appendingPathComponent("clawd/EmaxForge/EmaxForge/Resources/bootable_templates/\(templateFilename)")
-        
-        // Guard against 0-byte placeholder files (96/633/962 MB EZ2s are empty stubs on disk)
-        let blankTemplateSize = (try? FileManager.default.attributesOfItem(atPath: templatePath.path)[.size] as? Int) ?? 0
-        guard FileManager.default.fileExists(atPath: templatePath.path) && blankTemplateSize > 0 else {
-            print("⚠️  Template not found or empty (\(blankTemplateSize) bytes): \(templatePath.path)")
+        // Zero-byte placeholder files (96/633/962 MB EZ2s are empty stubs) are skipped by ResourceLocator.
+        guard let templatePath = ResourceLocator.resourceURL("bootable_templates/\(templateFilename)") else {
+            print("⚠️  Template not found or empty. Searched:\n\(ResourceLocator.searchedLocations(for: "bootable_templates/\(templateFilename)"))")
             print("   Falling back to legacy buildFromScratch...")
             return try createBlankImageLegacy(at: destinationURL, sizeMB: sizeMB)
         }
