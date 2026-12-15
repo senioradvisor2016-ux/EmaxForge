@@ -1116,21 +1116,31 @@ def visualize_chain(disk, cluster, output_json):
 
 
 @cli.command("create-boot-disk")
-@click.option("--size", type=click.Choice(["96", "239", "481", "633", "962"]),
-              default="239", help="Disk size in MB")
+@click.option("--size", type=click.IntRange(1, 1024), default=239,
+              help="Disk size in MB: 96/239/481/633/962 (EMXP presets) or any 1-1024")
+@click.option("--os", "os_path", type=click.Path(exists=True, dir_okay=False), default=None,
+              help="EMAX-II OS: EMXP .EMX OS file or a disk image with an OS (default: bundled OS 2.14)")
+@click.option("--no-os", is_flag=True, help="Leave the OS area blank (data disk)")
 @click.option("--os-version", default="2.14", help="EMAX II OS version label")
 @click.option("--scsi-id", type=int, default=1, help="ZuluSCSI SCSI ID")
 @click.option("--output", type=click.Path(), required=True, help="Output .hda path")
 @click.option("--json", "output_json", is_flag=True, help="Output JSON")
-def create_boot_disk_cmd(size, os_version, scsi_id, output, output_json):
-    """Create a bootable EMAX II HD disk image from template"""
+def create_boot_disk_cmd(size, os_path, no_os, os_version, scsi_id, output, output_json):
+    """Create an EMAX II HD disk image from scratch, identical to EMXP's"""
     try:
-        result = create_boot_disk(
-            size_mb=int(size),
-            output_path=output,
-            os_version=os_version,
-            scsi_id=scsi_id,
-        )
+        if no_os:
+            from cli_anything.emaxforge.core.boot_creator import create_blank_disk
+            result = create_blank_disk(size_mb=size, output_path=output)
+            result.update(scsi_id=scsi_id, os_version="(none)", boot_signature_valid=True,
+                          zuluscsi_name=f"HD{scsi_id}0.hda")
+        else:
+            result = create_boot_disk(
+                size_mb=size,
+                output_path=output,
+                os_version=os_version,
+                scsi_id=scsi_id,
+                os_path=os_path,
+            )
         if output_json:
             click.echo(json.dumps(result, indent=2))
         else:

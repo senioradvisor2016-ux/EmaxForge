@@ -69,7 +69,13 @@ public struct BootDiskValidator {
         handle.seek(toFileOffset: 0x1FE)
         let sigBytes = handle.readData(ofLength: 2)
         let sig: [UInt8] = sigBytes.count == 2 ? [sigBytes[0], sigBytes[1]] : []
-        let sigMatches = validBootSignatures.contains(where: { $0 == sig })
+        // The "signature" is EMXP's header checksum (sum of the first 255 LE words of
+        // sector 0), so any correctly formatted size is accepted, not only the presets.
+        handle.seek(toFileOffset: 0)
+        let sector0 = handle.readData(ofLength: 512)
+        let checksumOK = sector0.count == 512 && sig.count == 2
+            && EmaxIIFormatter.headerChecksum(sector0) == UInt16(sig[0]) | (UInt16(sig[1]) << 8)
+        let sigMatches = validBootSignatures.contains(where: { $0 == sig }) || checksumOK
         let sigHex = sig.map { String(format: "0x%02X", $0) }.joined(separator: " ")
         checks.append(Check(
             name: "Boot signature",

@@ -13,57 +13,26 @@ from pathlib import Path
 # Helpers
 # ---------------------------------------------------------------------------
 
-TEMPLATE_DIR = Path(__file__).parents[4] / "EmaxForge" / "Resources" / "bootable_templates"
-_TEMPLATE_SIZE_MAP = {96: "EMAXII_IMAGE_96.EZ2", 239: "EMAXII_IMAGE_239.EZ2",
-                      481: "EMAXII_IMAGE_481.EZ2", 633: "EMAXII_IMAGE_633.EZ2",
-                      962: "EMAXII_IMAGE_962.EZ2"}
-
-def _make_fake_disk(size_mb: int = 239, boot_sig: tuple = (0x78, 0x82),
+def _make_fake_disk(size_mb: int = 239, boot_sig: tuple = None,
                     fat0: int = 0x8000, has_catalog: bool = True) -> bytes:
-    """Build a minimal fake EMAX II disk image for testing.
-    
-    Uses real boot templates when available (guarantees verify-boot passes).
-    Falls back to synthetic header for edge case corruption tests.
-    """
-    # For edge case tests with corruption, use synthetic
-    if boot_sig != (0x78, 0x82) or fat0 != 0x8000 or not has_catalog:
-        size_bytes = size_mb * 1024 * 1024
-        data = bytearray(size_bytes)
+    """Build an EMAX II disk image for testing with the EMXP-identical formatter,
+    then optionally corrupt the boot signature, FAT[0] or catalog entry."""
+    import os
+    from cli_anything.emaxforge.core import emax2_format as fmt
+    with tempfile.NamedTemporaryFile(suffix=".ez2", delete=False) as tmp:
+        path = tmp.name
+    try:
+        g = fmt.create_image(path, size_mb=size_mb)
+        data = bytearray(Path(path).read_bytes())
+    finally:
+        os.unlink(path)
+    if boot_sig is not None:
         data[0x1FE] = boot_sig[0]
         data[0x1FF] = boot_sig[1]
-        struct.pack_into("<H", data, 0x400, fat0)
-        struct.pack_into("<H", data, 0x402, 0x7FFF)
-        if has_catalog:
-            data[0x1000:0x1010] = b"EMAX II OS\x00\x00\x00\x00\x00\x00"
-        return bytes(data)
-
-    # Otherwise use real template
-    tmpl_name = _TEMPLATE_SIZE_MAP.get(size_mb)
-    if tmpl_name and TEMPLATE_DIR.exists():
-        tmpl_path = TEMPLATE_DIR / tmpl_name
-        # Skip 0-byte placeholders and un-pulled Git LFS pointer files
-        if tmpl_path.exists() and tmpl_path.stat().st_size > 4096:
-            return tmpl_path.read_bytes()
-
-    # Final fallback (template missing, e.g. Git LFS files not pulled):
-    # use the exact EMXP byte size so the size check still recognizes it
-    from cli_anything.emaxforge.core.boot_creator import VALID_BYTE_SIZES
-    size_bytes = VALID_BYTE_SIZES.get(size_mb, size_mb * 1024 * 1024)
-    data = bytearray(size_bytes)
-
-    # Boot signature at 0x1FE
-    data[0x1FE] = boot_sig[0]
-    data[0x1FF] = boot_sig[1]
-
-    # FAT at 0x400
-    struct.pack_into("<H", data, 0x400, fat0)       # FAT[0]
-    struct.pack_into("<H", data, 0x402, 0x7FFF)     # FAT[1] end-of-chain (OS)
-
-    # Catalog OS entry at 0x1000
-    if has_catalog:
-        os_name = b"EMAX II OS\x00\x00\x00\x00\x00\x00"
-        data[0x1000: 0x1000 + len(os_name)] = os_name
-
+    struct.pack_into("<H", data, 0x400, fat0)
+    if not has_catalog:
+        bnt = g["bnt_start"] * 512
+        data[bnt:bnt + 32] = bytes(32)
     return bytes(data)
 
 
