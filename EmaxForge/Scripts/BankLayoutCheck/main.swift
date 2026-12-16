@@ -24,10 +24,10 @@ _ = try BankExporter.exportBank(bankName: "Cow", from: hd00, to: cowEB2)
 let cowData = try Data(contentsOf: cowEB2)
 let dataStart = 98*512, cs = 512*512
 let realCow = hdData[(dataStart + (0x40-1)*cs)..<(dataStart + (0x40-1)*cs + 258310)]
-check(cowData == realCow, "BankExporter Cow bytes match disk (\(cowData.count))")
+check(cowData == EmaxIIDiskLayout.bankForFile(realCow) && cowData.first == 0xAD, "BankExporter Cow bytes match disk (EB2 starts 0xAD) (\(cowData.count))")
 let cow2 = w.appendingPathComponent("Cow2.EB2")
 try BankManager.exportBank(entry: cow, from: hd00, to: cow2, clusterSize: fs.clusterSize, clusterAreaStartSector: fs.clusterAreaStartSector)
-check(try Data(contentsOf: cow2) == realCow, "BankManager export Cow matches")
+check(try Data(contentsOf: cow2) == EmaxIIDiskLayout.bankForFile(realCow), "BankManager export Cow matches")
 let all = try BankExtractor.extractAllBanks(from: hd00)
 check(all.count == 100 && all.first { $0.name == "CONDEM GUIDE" }!.data.count == banks.first { $0.name == "CONDEM GUIDE" }!.sizeBytes, "BankExtractor all banks, exact sizes")
 let raw = EmaxIIParser.readBankData(from: hd00, entry: cow, clusterSize: fs.clusterSize, clusterAreaStartSector: fs.clusterAreaStartSector)!
@@ -50,7 +50,7 @@ for mb in [96, 239, 962] {
         let len = (cnt-1)*g.clusterBytes + (ls-1)*512 + lb
         let srcData = try Data(contentsOf: src)
         let off = g.dataStart*512 + (start-1)*g.clusterBytes
-        check(len == srcData.count && d[off..<(off+len)] == srcData && e[26] == 0x81 && u16(e,16) == (slot-1)*256,
+        check(len == srcData.count && d[off..<(off+len)] == EmaxIIDiskLayout.bankForDisk(srcData) && d[off] == 0xAC && e[26] == 0x81 && u16(e,16) == (slot-1)*256,
               "\(mb)MB slot \(slot): start \(start) count \(cnt) last \(ls)/\(lb), data at right offset")
         // FAT chain length
         let fat = 1024; var c = start, n = 1

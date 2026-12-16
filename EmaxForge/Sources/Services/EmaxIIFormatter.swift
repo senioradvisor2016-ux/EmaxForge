@@ -288,6 +288,21 @@ enum EmaxIIFormatter {
 /// +18 start cluster, +20 cluster count, +22 sectors used in the last cluster,
 /// +24 bytes used in the last sector (1...512), +26 flags (0x81 = in use).
 enum EmaxIIDiskLayout {
+    /// A bank's first byte is 0xAC on disk and 0xAD in an .EB2 file (EMXP writes it that
+    /// way; the rest is byte-identical). A bank written to disk with 0xAD loads on the
+    /// EMAX II with a blank screen, so convert at the disk/file boundary.
+    static func bankForDisk(_ d: Data) -> Data {
+        var b = d
+        if b.count > 1, b[b.startIndex] == 0xAD, b[b.startIndex + 1] == 0x81 { b[b.startIndex] = 0xAC }
+        return b
+    }
+
+    static func bankForFile(_ d: Data) -> Data {
+        var b = d
+        if b.count > 1, b[b.startIndex] == 0xAC, b[b.startIndex + 1] == 0x81 { b[b.startIndex] = 0xAD }
+        return b
+    }
+
     static func u32(_ d: Data, _ o: Int) -> Int {
         let b = d.startIndex + o
         guard o >= 0, b + 4 <= d.endIndex else { return 0 }

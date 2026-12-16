@@ -208,7 +208,7 @@ struct BankExtractor {
 
     /// Save extracted bank to .EB2 file
     static func saveBankToFile(bank: ExtractedBank, outputURL: URL) throws {
-        try bank.data.write(to: outputURL)
+        try EmaxIIDiskLayout.bankForFile(bank.data).write(to: outputURL)
         print("💾 Saved: \(bank.name) → \(outputURL.path)")
     }
 }

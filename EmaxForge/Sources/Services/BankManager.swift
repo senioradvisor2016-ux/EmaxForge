@@ -227,7 +227,7 @@ class BankManager {
                                                 clusterBytes: geo.clusterSize)
         let trimmedSize = min(exact ?? bankData.count, bankData.count)
         
-        try bankData.prefix(trimmedSize).write(to: outputURL)
+        try EmaxIIDiskLayout.bankForFile(bankData.prefix(trimmedSize)).write(to: outputURL)
         print("✅ Exported → \(outputURL.lastPathComponent) (\(trimmedSize) bytes)")
     }
     

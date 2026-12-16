@@ -31,6 +31,22 @@ import struct
 from pathlib import Path
 
 
+def _bank_for_disk(data):
+    """A bank's first byte is 0xAC on disk and 0xAD in an .EB2 file (as EMXP writes it).
+    A bank written to disk with 0xAD loads on the EMAX II with a blank screen."""
+    b = bytearray(data)
+    if len(b) > 1 and b[0] == 0xAD and b[1] == 0x81:
+        b[0] = 0xAC
+    return bytes(b)
+
+
+def _bank_for_file(data):
+    b = bytearray(data)
+    if len(b) > 1 and b[0] == 0xAC and b[1] == 0x81:
+        b[0] = 0xAD
+    return bytes(b)
+
+
 def _read_header(f):
     """Read and parse EMAX II disk header."""
     f.seek(0)
@@ -217,7 +233,7 @@ def import_bank(disk_path: str, bank_path: str, slot: int = None) -> dict:
     if not bank_file.exists():
         raise FileNotFoundError(f"Bank not found: {bank_path}")
     
-    bank_data = bank_file.read_bytes()
+    bank_data = _bank_for_disk(bank_file.read_bytes())
     # Derive bank name from filename.
     # Strip leading "slotN_" prefix if present (e.g. "slot1_STEEL_DRUMS" → "STEEL_DRUMS")
     import re as _re
@@ -396,7 +412,7 @@ def export_bank(disk_path: str, slot: int, output_path: str) -> dict:
     
     # Write output
     output.parent.mkdir(parents=True, exist_ok=True)
-    output.write_bytes(bank_data)
+    output.write_bytes(_bank_for_file(bank_data))
     
     return {
         "bank_name": parsed['name'],

@@ -151,7 +151,7 @@ class BankExporter {
         }
 
         // --- Write .EB2 file ---
-        try bankData.write(to: outputURL)
+        try EmaxIIDiskLayout.bankForFile(bankData).write(to: outputURL)
         print("💾 Exported '\(bankName)': \(clusters.count) clusters, \(bankData.count) bytes → \(outputURL.lastPathComponent)")
         
         return ExportResult(

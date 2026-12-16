@@ -104,7 +104,7 @@ class BankImporter {
                            bankName nameOverride: String? = nil) throws -> ImportResult {
 
         // EB2 filename IS the bank name — EB2 data starts with EMAX-encoded bytes, not ASCII
-        let bankData = try Data(contentsOf: eb2URL)
+        let bankData = EmaxIIDiskLayout.bankForDisk(try Data(contentsOf: eb2URL))
         guard bankData.count >= 512 else { throw ImportError.bankTooSmall }
 
         let bankName: String = {
