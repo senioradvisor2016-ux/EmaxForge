@@ -103,12 +103,8 @@ public struct BootDiskValidator {
                 : "0x\(String(format: "%04X", fat0)) — expected 0x8000 (EMAX II reserved FAT marker)"
         ))
 
-        // 3. OS data non-zero at cluster 1 offset.
-        //    The EMAX II header contains cluster size at 0x04 and cluster area start sector at 0x20.
-        //    OS is at cluster 1 (0-based): offset = clusterAreaStart * 512 + 1 * clusterSize.
-        //    We check cluster 0 (first byte of cluster area) as a quick proxy — cluster 0 is
-        //    adjacent to cluster 1 and non-zero OS data is readable from the cluster area start.
-        //    If we can't read the header, fall back to a fixed offset that works for all templates.
+        // 3. OS data non-zero at cluster 1. Clusters are numbered from 1, so cluster 1 (the OS)
+        //    starts at the data area sector in header 0x20.
         handle.seek(toFileOffset: 0)
         let headerData = handle.readData(ofLength: 512)
 
@@ -116,20 +112,17 @@ public struct BootDiskValidator {
         let clusterAreaStartSector: Int
 
         if headerData.count >= 0x28 {
-            let cs = Int(headerData.readU32LE(at: 0x04))
             let cas = Int(headerData.readU32LE(at: 0x20))
-            // Upper bound must be ≥ 962 MB cluster size (1969408); all services use 4_194_304.
-            // Do NOT use 0x100_000 (1048576) — that rejects 962 MB clusters and falls through
-            // to the 16384 fallback, which computes a completely wrong OS offset.
-            clusterSize = cs > 0 && cs <= 4_194_304 ? cs : 16384
+            clusterSize = EmaxIIDiskLayout.clusterBytes(header: headerData)
             clusterAreaStartSector = cas > 0 ? cas : 512
         } else {
             clusterSize = 16384
             clusterAreaStartSector = 512
         }
 
-        // OS is at cluster 1 (0-based): caOffset + 1 * clusterSize (verified vs OSManager.swift)
-        let osDataOffset = UInt64(clusterAreaStartSector) * 512 + UInt64(clusterSize)
+        // OS is at cluster 1 = start of the data area
+        let osDataOffset = UInt64(clusterAreaStartSector) * 512
+        _ = clusterSize
         var osDataValid = false
         if osDataOffset + 64 <= UInt64(fileSize) {
             handle.seek(toFileOffset: osDataOffset)

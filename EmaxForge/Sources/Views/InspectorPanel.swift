@@ -89,11 +89,11 @@ struct InspectorPanel: View {
             // Read bank data
             let imageData = try Data(contentsOf: imageURL)
             let clusterSize = fs.clusterSize
-            let clusterAreaOffset = Int(fs.clusterAreaStartOffset)
+            let clusterAreaOffset = fs.clusterAreaStartOffset  // one cluster before the data area
             var data = Data()
             
             for cluster in bank.clusterChain {
-                let offset = clusterAreaOffset + cluster * clusterSize  // 0-based
+                let offset = clusterAreaOffset + cluster * clusterSize  // clusters numbered from 1
                 guard offset + clusterSize <= imageData.count else { break }
                 data.append(imageData[offset..<offset + clusterSize])
             }

@@ -76,13 +76,10 @@ enum BankDataWriter {
         /// Byte offset of the cluster data area
         var clusterAreaOffset: UInt64 { UInt64(clusterAreaStartSector) * 512 }
 
-        /// Byte offset for a given cluster number (0-based).
-        ///
-        /// Verified against HD0.hda (original EMAX II hardware):
-        ///   cluster 0 → clusterAreaOffset (STEEL DRUMS / first bank)
-        ///   cluster 1 → clusterAreaOffset + 1×clusterSize
+        /// Byte offset of a cluster. Clusters are numbered from 1: cluster 1 (the OS) starts at
+        /// clusterAreaOffset, cluster n at clusterAreaOffset + (n-1)×clusterSize.
         func clusterOffset(_ cluster: Int) -> UInt64 {
-            clusterAreaOffset + UInt64(cluster) * UInt64(clusterSize)
+            UInt64(EmaxIIDiskLayout.clusterOffset(cluster, dataStart: Int(clusterAreaOffset), clusterBytes: clusterSize))
         }
     }
 
@@ -122,28 +119,15 @@ enum BankDataWriter {
         let caStartSector = Int(header.readU32LE(at: 0x20))  // header +0x20: cluster area sector
         let totalClusters = Int(header.readU32LE(at: 0x24))  // header +0x24: total clusters
 
-        // Cluster size from header[0x04] — MUST NOT require % 512 == 0.
-        // EMAX II format stores opaque values: 96 MB → 196352 (% 512 = 256),
-        // 962 MB → 1969408 (% 512 = 256). Only 239 MB and 481 MB are sector-aligned.
-        // Trust header[0x04] if non-zero and in a reasonable range; fall back to
-        // geometry-based computation only when it is absent (zero).
-        let headerClusterSize = Int(header.readU32LE(at: 0x04))
-        let clusterSize: Int
-        if headerClusterSize > 0 && headerClusterSize <= 4_194_304 {
-            clusterSize = headerClusterSize
-        } else {
-            let diskSizeSectors   = Int(fileSize / 512)
-            let sectorsPerCluster = totalClusters > 0
-                ? max((diskSizeSectors - caStartSector) / totalClusters, 1)
-                : 128
-            clusterSize = sectorsPerCluster * 512
-        }
+        // Cluster size from the cluster shift at header byte 0x28 (0x04 is the usable sector count).
+        let clusterSize = EmaxIIDiskLayout.clusterBytes(header: header)
+        _ = (fileSize, caStartSector)
 
         return DiskGeometry(
             clusterSize:            clusterSize,
             fatSectors:             header.readU32LE(at: 0x1C), // header +0x1C: FAT size in sectors
             bntStartSector:         header.readU32LE(at: 0x10), // header +0x10: BNT start sector
-            maxBanks:               Int(header.readU32LE(at: 0x14)), // header +0x14: max bank slots
+            maxBanks:               EmaxIIDiskLayout.bankSlots(header: header) - 1, // header +0x14: BNT sectors
             clusterAreaStartSector: header.readU32LE(at: 0x20), // header +0x20: cluster area sector
             totalClusters:          totalClusters
         )

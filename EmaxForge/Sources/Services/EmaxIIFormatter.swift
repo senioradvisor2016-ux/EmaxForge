@@ -273,3 +273,62 @@ enum EmaxIIFormatter {
         Int(b[o]) | Int(b[o + 1]) << 8 | Int(b[o + 2]) << 16 | Int(b[o + 3]) << 24
     }
 }
+
+/// Reads the layout of an existing EMAX II hard disk image (the layout EMXP and the
+/// EMAX II itself write; checked against disks written by an EMAX II).
+///
+/// Header fields (u32 LE): 0x04 usable sectors, 0x10 BNT start sector, 0x14 BNT sectors,
+/// 0x18 FAT start sector, 0x1C FAT sectors, 0x20 data start sector, 0x24 cluster count;
+/// byte 0x28 is the cluster shift (sectors per cluster = 64 << shift).
+///
+/// Clusters are numbered from 1: cluster 1 starts at the data start sector (the OS lives
+/// there), so cluster n is at dataStart*512 + (n-1)*clusterBytes.
+///
+/// BNT entry (32 bytes): +0 name (14, space padded), +16 bank index ((slot-1)*256, 0x7800 OS),
+/// +18 start cluster, +20 cluster count, +22 sectors used in the last cluster,
+/// +24 bytes used in the last sector (1...512), +26 flags (0x81 = in use).
+enum EmaxIIDiskLayout {
+    static func u32(_ d: Data, _ o: Int) -> Int {
+        let b = d.startIndex + o
+        guard o >= 0, b + 4 <= d.endIndex else { return 0 }
+        return Int(d[b]) | Int(d[b + 1]) << 8 | Int(d[b + 2]) << 16 | Int(d[b + 3]) << 24
+    }
+
+    /// Cluster size in bytes, from the cluster shift at header byte 0x28.
+    static func clusterBytes(header: Data) -> Int {
+        let i = header.startIndex + 0x28
+        let shift = i < header.endIndex ? Int(header[i]) : 0
+        return (64 << min(max(shift, 0), 8)) * EmaxIIFormatter.sectorSize
+    }
+
+    /// Number of 32-byte BNT slots (slot 0 is the OS).
+    static func bankSlots(header: Data) -> Int {
+        u32(header, 0x14) * EmaxIIFormatter.sectorSize / 32
+    }
+
+    /// Byte offset of cluster `cluster` (numbered from 1) given the data start offset.
+    static func clusterOffset(_ cluster: Int, dataStart: Int, clusterBytes: Int) -> Int {
+        dataStart + (cluster - 1) * clusterBytes
+    }
+
+    /// Byte length of a bank from its BNT entry fields, or nil if they are not set.
+    static func bankLength(clusterCount: Int, lastSectors: Int, lastBytes: Int, clusterBytes: Int) -> Int? {
+        guard clusterCount > 0, lastSectors > 0, lastBytes > 0 else { return nil }
+        return (clusterCount - 1) * clusterBytes + (lastSectors - 1) * 512 + lastBytes
+    }
+
+    /// The BNT length fields (clusters, sectors in last cluster, bytes in last sector) for `length` bytes.
+    static func lengthFields(length: Int, clusterBytes: Int) -> (clusters: Int, lastSectors: Int, lastBytes: Int) {
+        let n = max(length, 1)
+        let clusters = (n + clusterBytes - 1) / clusterBytes
+        let inLast = n - (clusters - 1) * clusterBytes
+        let lastSectors = (inLast + 511) / 512
+        let lastBytes = inLast - (lastSectors - 1) * 512
+        return (clusters, lastSectors, lastBytes)
+    }
+
+    /// True for a BNT entry that holds no bank (all zero, or the 0x42 fill of a fresh disk).
+    static func isFreeSlot(_ entry: Data) -> Bool {
+        entry.allSatisfy { $0 == 0x00 } || entry.allSatisfy { $0 == 0x42 } || entry.allSatisfy { $0 == 0xFF }
+    }
+}

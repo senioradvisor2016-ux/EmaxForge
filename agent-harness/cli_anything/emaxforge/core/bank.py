@@ -49,22 +49,23 @@ def _read_header(f):
         'fatSectors':     struct.unpack_from('<I', header, 0x1C)[0],
         'caStartSector':  struct.unpack_from('<I', header, 0x20)[0],
         'totalClusters':  struct.unpack_from('<I', header, 0x24)[0],
+        'clusterShift':   header[0x28],
     }
 
 
 def _geo(hdr, disk_size_bytes):
     """Compute derived geometry.
 
-    cluster_size is at header offset 0x04 (U32LE, raw bytes).
-    Verified for 239 MB disk: 0x04 = 489472 bytes = 478 KB/cluster.
+    Header 0x04 is the number of usable sectors, not the cluster size. The cluster
+    size is (64 << header[0x28]) sectors (checked against disks written by an EMAX II).
     """
     fat_offset   = 0x400   # FAT always starts at 0x400
     fat_size     = hdr['fatSectors'] * 512
     bnt_offset   = hdr['bntStartSector'] * 512
     ca_offset    = hdr['caStartSector'] * 512
     bnt_size     = ca_offset - bnt_offset
-    max_slots    = min(hdr['maxBanks'] + 1, bnt_size // 32)
-    cluster_size = hdr['clusterSize']  # directly from header[0x04]
+    max_slots    = bnt_size // 32           # header 0x14 is the BNT size in sectors
+    cluster_size = (64 << hdr['clusterShift']) * 512
 
     if cluster_size == 0 or cluster_size > 0x200000:
         raise ValueError(f"Invalid cluster size from header: {cluster_size}")
@@ -90,6 +91,24 @@ def _cluster_offset(geo, cluster_num):
     return geo['ca_offset'] + (cluster_num - 1) * geo['cluster_size']
 
 
+def _length_fields(length, cluster_size):
+    """BNT +20/+22/+24: cluster count, sectors used in the last cluster, bytes in the last sector."""
+    n = max(length, 1)
+    clusters = (n + cluster_size - 1) // cluster_size
+    in_last = n - (clusters - 1) * cluster_size
+    last_sectors = (in_last + 511) // 512
+    last_bytes = in_last - (last_sectors - 1) * 512
+    return clusters, last_sectors, last_bytes
+
+
+def _bank_length(parsed, cluster_size):
+    """Exact bank length in bytes from a parsed BNT entry, or None if the fields are unset."""
+    cnt, ls, lb = parsed['clusterCount'], parsed['f22'], parsed['f24']
+    if cnt and ls and lb:
+        return (cnt - 1) * cluster_size + (ls - 1) * 512 + lb
+    return None
+
+
 def _read_fat(f, geo):
     """Read entire FAT."""
     f.seek(geo['fat_offset'])
@@ -110,7 +129,7 @@ def _parse_bnt_entry(bnt_data, slot):
     entry = bnt_data[off:off + 32]
     if all(b == 0 for b in entry):
         return None
-    if all(b == 0xFF for b in entry):
+    if all(b == 0xFF for b in entry) or all(b == 0x42 for b in entry):
         return None
     
     # Verified BNT entry offsets (32 bytes, against HD10.hda Mar 2026):
@@ -154,7 +173,7 @@ def _find_free_slot(bnt_data, geo):
         if off + 32 > len(bnt_data):
             break
         entry = bnt_data[off:off + 32]
-        if all(b == 0 for b in entry) or all(b == 0xFF for b in entry):
+        if all(b == 0 for b in entry) or all(b == 0xFF for b in entry) or all(b == 0x42 for b in entry):
             return i
     raise ValueError("No free BNT slots available")
 
@@ -234,8 +253,7 @@ def import_bank(disk_path: str, bank_path: str, slot: int = None) -> dict:
         first_cluster_idx = allocated[0]
         
         # Write bank data cluster by cluster (clusters may not be contiguous)
-        # Cluster addressing is 0-based: cluster n → ca_offset + n*clusterSize
-        # Verified against HD10.EZ2 (EMXP-created): cluster 2 → ca + 2*cs = 0xFB000
+        # Clusters are numbered from 1: cluster n → ca_offset + (n-1)*clusterSize
         ca_bytes = g['ca_offset']
         for i, cl_idx in enumerate(allocated):
             chunk_start = i * cs
@@ -268,8 +286,8 @@ def import_bank(disk_path: str, bank_path: str, slot: int = None) -> dict:
         #   [16-17]: idx (U16LE): (slot-1)*0x100 for banks; 0x7800 for OS
         #   [18-19]: startCluster (U16LE, 1-based)
         #   [20-21]: clusterCount (U16LE)
-        #   [22-23]: f22 (U16LE, 0 on import — EMAX II writes runtime state here)
-        #   [24-25]: f24 (U16LE, 0 on import)
+        #   [22-23]: sectors used in the last cluster
+        #   [24-25]: bytes used in the last sector (1-512)
         #   [26-27]: flags (U16LE, 0x0081 = active bank)
         #   [28-31]: zeros
         entry = bytearray(32)
@@ -277,26 +295,16 @@ def import_bank(disk_path: str, bank_path: str, slot: int = None) -> dict:
         entry[0:14] = name_bytes
         # 14-15: zeros (already)
 
-        # BNT 0x16/0x18 = preset/sample count (from EMXP verification, Mar 22 2026)
-        # Lookup table based on EB2 filename (verified via EMXP bank details):
-        bank_meta = {
-            "Grand_Piano_1": (27, 8),   # GP1.EB2
-            "Rhodes": (63, 35),         # Rhodes.EB2
-            "Synth_Blend": (5, 5),      # Synth_Blend.EB2
-        }
-        # Match against bank_file.stem (case-insensitive, strip slot prefix)
-        preset_count, sample_count = 0, 0
-        for key, (p, s) in bank_meta.items():
-            if key.lower() in stem.lower():
-                preset_count, sample_count = p, s
-                break
-        
+        # +20/+22/+24: cluster count, sectors in the last cluster, bytes in the last
+        # sector. The EMAX II loads the bank by these; zeros give "SCSI: EOF Error!".
+        _, last_sectors, last_bytes = _length_fields(len(bank_data), cs)
+
         idx = (slot - 1) * 0x100  # bank slot idx pattern: slot1=0x0000, slot2=0x0100, ...
         struct.pack_into('<H', entry, 16, idx)
         struct.pack_into('<H', entry, 18, first_cluster_idx)   # startCluster (1-based)
         struct.pack_into('<H', entry, 20, clusters_needed)      # clusterCount
-        struct.pack_into('<H', entry, 22, preset_count)         # 0x16 = preset count
-        struct.pack_into('<H', entry, 24, sample_count)         # 0x18 = sample count
+        struct.pack_into('<H', entry, 22, last_sectors)         # sectors in last cluster
+        struct.pack_into('<H', entry, 24, last_bytes)           # bytes in last sector
         struct.pack_into('<H', entry, 26, 0x0081)               # flags = active bank
         # 28-31: zeros (already)
         
@@ -382,6 +390,9 @@ def export_bank(disk_path: str, slot: int, output_path: str) -> dict:
             f.seek(offset)
             chunk = f.read(g['cluster_size'])
             bank_data.extend(chunk)
+        exact = _bank_length(parsed, g['cluster_size'])
+        if exact is not None:
+            del bank_data[exact:]
     
     # Write output
     output.parent.mkdir(parents=True, exist_ok=True)
@@ -425,12 +436,9 @@ def copy_bank(src_disk: str, src_slot: int, dst_disk: str, dst_slot: int = None)
         for cl in clusters:
             f.seek(_cluster_offset(g, cl))
             bank_data.extend(f.read(g['cluster_size']))
-
-    # Get preset/sample counts from source BNT entry
-    src_entry_off = src_slot * 32
-    src_entry = bnt[src_entry_off:src_entry_off + 32]
-    preset_count = struct.unpack_from('<H', src_entry, 22)[0]
-    sample_count = struct.unpack_from('<H', src_entry, 24)[0]
+        exact = _bank_length(parsed, g['cluster_size'])
+        if exact is not None:
+            del bank_data[exact:]
 
     # Write to destination
     with open(dst, 'r+b') as f:
@@ -442,7 +450,7 @@ def copy_bank(src_disk: str, src_slot: int, dst_disk: str, dst_slot: int = None)
         if dst_slot is None:
             dst_slot = _find_free_slot(bnt2, g2)
 
-        clusters_needed = parsed['clusterCount']
+        clusters_needed, last_sectors, last_bytes = _length_fields(len(bank_data), g2['cluster_size'])
         allocated = _find_free_clusters(fat2, clusters_needed, g2['total_clusters'])
 
         # Write cluster data
@@ -472,8 +480,8 @@ def copy_bank(src_disk: str, src_slot: int, dst_disk: str, dst_slot: int = None)
         struct.pack_into('<H', entry, 16, idx)
         struct.pack_into('<H', entry, 18, allocated[0])
         struct.pack_into('<H', entry, 20, clusters_needed)
-        struct.pack_into('<H', entry, 22, preset_count)
-        struct.pack_into('<H', entry, 24, sample_count)
+        struct.pack_into('<H', entry, 22, last_sectors)
+        struct.pack_into('<H', entry, 24, last_bytes)
         struct.pack_into('<H', entry, 26, 0x0081)
         f.seek(g2['bnt_offset'] + dst_slot * 32)
         f.write(entry)
@@ -485,8 +493,6 @@ def copy_bank(src_disk: str, src_slot: int, dst_disk: str, dst_slot: int = None)
         'dst_cluster': allocated[0],
         'clusters_used': clusters_needed,
         'size_bytes': len(bank_data),
-        'preset_count': preset_count,
-        'sample_count': sample_count,
     }
 
 

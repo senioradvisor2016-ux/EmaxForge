@@ -5,7 +5,7 @@ import Foundation
 /// Disk layout (verified May 2026):
 ///   BNT: at sector header[0x10]*512 (32-byte entries)
 ///   FAT: ALWAYS at 0x400
-///   Clusters: 0-based — cluster n = CA offset + n * clusterSize
+///   Clusters: numbered from 1 — cluster n = CA offset + (n-1) * clusterSize
 ///   OS entry: BNT slot 0, bankIndex=0x7800 (special marker at +0x10), OS data at cluster 1
 ///   BNT layout: +0x10=bankIndex, +0x12=startCluster, +0x14=numPresets, +0x1A=flags
 class OSManager {
@@ -48,9 +48,9 @@ class OSManager {
         var bntOffset: Int { bntStartSector * 512 }
         var clusterAreaOffset: Int { clusterAreaStartSector * 512 }
         
-        /// 0-based: cluster n → clusterAreaOffset + n*clusterSize (verified vs EmaxIIFileSystem.swift)
+        /// Clusters are numbered from 1: cluster n → clusterAreaOffset + (n-1)*clusterSize
         func clusterOffset(_ cluster: Int) -> Int {
-            clusterAreaOffset + cluster * clusterSize
+            EmaxIIDiskLayout.clusterOffset(cluster, dataStart: clusterAreaOffset, clusterBytes: clusterSize)
         }
     }
     
@@ -59,27 +59,15 @@ class OSManager {
         let magic = String(data: data[0..<4], encoding: .ascii) ?? ""
         guard magic == "EMX2" else { throw OSError.invalidDiskStructure }
 
-        // Cluster size from header[0x04]. Do NOT require % 512 == 0 — the EMAX II format
-        // stores opaque values that may not be sector-aligned (e.g. 96 MB → 196352, % 512 = 256;
-        // 962 MB → 1969408, % 512 = 256). Trust header[0x04] if non-zero and ≤ 4 MB.
+        // Cluster size from the cluster shift at header byte 0x28 (0x04 is the usable sector count).
         let caStartSector = Int(data.readU32LE(at: 0x20))
-        let totalClusters = Int(data.readU32LE(at: 0x24))
-        let headerCS = Int(data.readU32LE(at: 0x04))
-        let clusterSize: Int
-        if headerCS > 0 && headerCS <= 4_194_304 {
-            clusterSize = headerCS
-        } else {
-            let diskSizeSectors = Int(fileSize / 512)
-            let sectorsPerCluster = totalClusters > 0
-                ? max((diskSizeSectors - caStartSector) / totalClusters, 1)
-                : 128
-            clusterSize = sectorsPerCluster * 512
-        }
+        let clusterSize = EmaxIIDiskLayout.clusterBytes(header: data.prefix(512))
+        _ = fileSize
 
         return DiskGeo(
             clusterSize:            clusterSize,
             bntStartSector:         Int(data.readU32LE(at: 0x10)),
-            maxBanks:               Int(data.readU32LE(at: 0x14)),
+            maxBanks:               EmaxIIDiskLayout.bankSlots(header: data.prefix(512)) - 1,
             clusterAreaStartSector: caStartSector
         )
     }
@@ -111,7 +99,7 @@ class OSManager {
                 // OS BNT entry: bankIndex = 0x7800 (special marker at +0x10).
                 // OS data is always at cluster 1 (0-based). startCluster at +0x12 = 1.
                 osCluster = 1
-                osClusters = Int(entry.readU16LE(at: 18))  // +0x12 = clusterCount
+                osClusters = Int(entry.readU16LE(at: 20))  // +0x14 = clusterCount
                 if osClusters == 0 { osClusters = 1 }
                 print("✅ Found OS catalog entry: '\(name)'")
                 print("   OS at cluster \(osCluster!), clusterCount: \(osClusters)")

@@ -398,27 +398,16 @@ class EB2ParamTableBuilder {
         let caStartSector     = Int(header.readU32LE(at: 0x20))
         let totalClusters     = Int(header.readU32LE(at: 0x24))
 
-        // Cluster size from header[0x04] — MUST NOT ignore this in favour of geometric fallback.
-        // EMAX II format stores opaque values: 96 MB → 196352 (% 512 = 256, NOT sector-aligned),
-        // 962 MB → 1969408 (% 512 = 256). The geometric fallback always gives a sector-multiple
-        // which is wrong for those two sizes. Use header[0x04] when valid; fall back only when absent.
-        let headerCS    = Int(header.readU32LE(at: 0x04))
-        let clusterSize: Int
-        if headerCS > 0 && headerCS <= 4_194_304 {
-            clusterSize = headerCS
-        } else {
-            let sectorsPerCluster = totalClusters > 0
-                ? max((diskSizeSectors - caStartSector) / totalClusters, 1)
-                : 128
-            clusterSize = sectorsPerCluster * 512
-        }
+        // Cluster size from the cluster shift at header byte 0x28 (0x04 is the usable sector count).
+        let clusterSize = EmaxIIDiskLayout.clusterBytes(header: header)
+        _ = (diskSizeSectors, totalClusters)
         let caOffset          = UInt64(caStartSector) * 512
 
         // Läs bankdata via kluster-kedja
         var bankData = Data()
         bankData.reserveCapacity(bankEntry.clusterChain.count * clusterSize)
         for cluster in bankEntry.clusterChain {
-            let physOffset = caOffset + UInt64(cluster) * UInt64(clusterSize)  // 0-based
+            let physOffset = UInt64(EmaxIIDiskLayout.clusterOffset(cluster, dataStart: Int(caOffset), clusterBytes: clusterSize))
             handle.seek(toFileOffset: physOffset)
             bankData.append(handle.readData(ofLength: clusterSize))
         }
@@ -437,7 +426,7 @@ class EB2ParamTableBuilder {
 
         var offset = 0
         for cluster in bankEntry.clusterChain {
-            let physOffset = caOffset + UInt64(cluster) * UInt64(clusterSize)  // 0-based
+            let physOffset = UInt64(EmaxIIDiskLayout.clusterOffset(cluster, dataStart: Int(caOffset), clusterBytes: clusterSize))
             writeHandle.seek(toFileOffset: physOffset)
             let end = min(offset + clusterSize, convertedData.count)
             if offset < end {
