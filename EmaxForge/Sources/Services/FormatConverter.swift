@@ -182,7 +182,14 @@ class FormatConverter {
             throw FormatError.unsupported("EMAX I HD images (.EZ1) not yet supported")
             
         case .sf2:
-            return try SoundFontConverter.convertToEB2(url: url)
+            // EMXP's SoundFont2 conversion produces banks the EMAX II loads;
+            // EmaxForge's own SoundFontConverter does not (blank screen / EOF error).
+            let eb2s = try EMXPBridge.convertSoundFonts([url])
+            defer { if let dir = eb2s.first?.deletingLastPathComponent() { try? FileManager.default.removeItem(at: dir) } }
+            return try eb2s.map { u in
+                let data = try Data(contentsOf: u)
+                return (EMXPBridge.bankName(of: u) ?? u.deletingPathExtension().lastPathComponent, data)
+            }
             
         case .unknown:
             throw FormatError.unsupported(url.pathExtension)
@@ -197,7 +204,7 @@ class FormatConverter {
         for url in urls {
             do {
                 let banks = try convertToEB2(url: url)
-                for (_, data) in banks {
+                for (name, data) in banks {
                     // Write to temp, then import
                     let tempURL = FileManager.default.temporaryDirectory
                         .appendingPathComponent(UUID().uuidString)
@@ -205,7 +212,8 @@ class FormatConverter {
                     try data.write(to: tempURL)
                     defer { try? FileManager.default.removeItem(at: tempURL) }
                     
-                    let result = try BankImporter.importBank(eb2URL: tempURL, into: imageURL, allowDuplicate: true)
+                    let result = try BankImporter.importBank(eb2URL: tempURL, into: imageURL, allowDuplicate: true,
+                                                             bankName: name)
                     imported.append(result.bankName)
                 }
             } catch {

@@ -109,6 +109,14 @@ class SampleConverter {
     
     /// Create an EMAX II .EB2 bank from loaded samples
     static func buildEB2Bank(bankName: String, samples: [LoadedSample]) throws -> Data {
+        // The bank layout built below does not match what the EMAX II expects (the
+        // sampler shows "SCSI: EOF Error!" or a blank screen), so refuse rather than
+        // write a broken bank. Convert audio with EMXP and import the .EB2 instead.
+        throw ConvertError.conversionFailed("EmaxForge kan ännu inte bygga EMAX II-banker från ljudfiler. Konvertera med EMXP och lägg in .EB2-filen.")
+    }
+
+    /// Previous, unverified bank builder; kept for reference until the format is mapped.
+    private static func buildEB2BankUnverified(bankName: String, samples: [LoadedSample]) throws -> Data {
         guard !samples.isEmpty else { throw ConvertError.emptyInput }
         guard samples.count <= 16 else { throw ConvertError.tooManySamples }
         
