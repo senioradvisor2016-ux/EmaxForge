@@ -433,18 +433,26 @@ enum EmaxIIParser {
     // MARK: Bank data parsing
     
     static func parseBankData(_ data: Data) -> EmaxIIBankData? {
-        guard data.count >= 0x200 else { return nil }
-        
-        let format = detectBankFormat(data)
-        
-        switch format {
-        case .emx:
-            return parseBankData_EMX(data)
-        case .eb2:
-            return parseBankData_EB2(data)
+        // Banks on disk and in .EB2 files share one layout; EmaxBank decodes it (verified
+        // against EMXP and all 1830 factory banks). The older heuristics remain below but
+        // are no longer used.
+        guard let bank = try? EmaxBank(data: data) else { return nil }
+        let first = bank.usedPresets.first
+        let params = bank.samples.map { s -> SampleParameter in
+            let key = bank.presets.lazy.flatMap { $0.voices }.first { $0.sampleIndex == s.id - 1 }?.originalKey ?? 39
+            return SampleParameter(
+                index: s.id - 1, name: String(format: "Sample %03d", s.id),
+                startAddress: 0, endAddress: s.audio.count * 2, sampleRate: s.sampleRate,
+                loopStart: s.sustainLoop.start, loopEnd: s.sustainLoop.end, hasLoop: s.sustainLoopOn,
+                originalKey: key + 21, loopFlags: UInt8(s.flags & 0xFF))
         }
+        return EmaxIIBankData(
+            bankName: bank.name, numPresets: bank.usedPresets.count, numSamples: bank.samples.count,
+            totalSampleSize: bank.sampleWords * 2, sampleDataSize: bank.samples.reduce(0) { $0 + $1.audio.count * 2 },
+            sampleParameters: params, presetType: .singleA,
+            numZones: first.map { $0.zones.count } ?? 0, presetHeader: nil)
     }
-    
+
     /// Parse EMX format (full RAM image) — fixed offsets, param table at 0x10200
     private static func parseBankData_EMX(_ data: Data) -> EmaxIIBankData? {
         let bankName = extractString(from: data, offset: EmaxIIFormat.bankNameOffset, length: 16)
@@ -641,18 +649,24 @@ enum EmaxIIParser {
     /// For EMX format: uses sample parameter table at 0x10200 for exact boundaries.
     /// For EB2 format: uses entropy scanning, returns single "Full Bank" entry.
     static func extractSampleData(from bankData: Data) -> BankSampleData? {
-        guard bankData.count >= EmaxIIFormat.headerSize else { return nil }
-        
-        let format = detectBankFormat(bankData)
-        
-        switch format {
-        case .emx:
-            return extractSampleData_EMX(from: bankData)
-        case .eb2:
-            return extractSampleData_EB2(from: bankData)
+        guard let bank = try? EmaxBank(data: bankData) else { return nil }
+        let voices = bank.presets.flatMap { $0.voices }
+        let entries = bank.samples.map { s -> BankSampleData.SampleEntry in
+            var pcm = Data(capacity: s.audio.count * 2)
+            for w in s.audio { let u = UInt16(bitPattern: w); pcm.append(UInt8(u & 0xFF)); pcm.append(UInt8(u >> 8)) }
+            let key = voices.first { $0.sampleIndex == s.id - 1 }?.originalKey ?? 39
+            return BankSampleData.SampleEntry(
+                index: s.id - 1,
+                name: String(format: "Sample %03d", s.id) + " · " + EmaxBank.keyName(key),
+                pcmData: pcm, sampleRate: s.sampleRate,
+                loopStart: s.sustainLoopOn ? s.sustainLoop.start : nil,
+                loopEnd: s.sustainLoopOn ? s.sustainLoop.end : nil,
+                rootKey: key + 21)
         }
+        let raw = entries.reduce(into: Data()) { $0.append($1.pcmData) }
+        return BankSampleData(samples: entries, rawPCM: raw, sampleDataOffset: EmaxBank.paramRAMSize)
     }
-    
+
     /// EMX format: use sample param table for precise per-sample extraction
     private static func extractSampleData_EMX(from data: Data) -> BankSampleData? {
         let numSamples = Int(data.readU16LE(at: EmaxIIFormat.numSamplesOffset))

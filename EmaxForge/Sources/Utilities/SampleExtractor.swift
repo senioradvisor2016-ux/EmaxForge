@@ -29,43 +29,9 @@ struct SampleExtractor {
         // Read bank data
         let bankData = try Data(contentsOf: bankURL)
         
-        // Parse bank samples
-        guard let sampleData = EmaxIIParser.extractSampleData(from: bankData) else {
-            throw ExtractionError.invalidBankFormat
-        }
-        
-        var extractedCount = 0
-        var totalSize: Int64 = 0
-        var errors: [String] = []
-        
-        // Extract each sample
-        for (index, sampleEntry) in sampleData.samples.enumerated() {
-            let progressValue = Double(index) / Double(sampleData.samples.count)
-            progress("Extracting \(sampleEntry.name)...", progressValue)
-            
-            do {
-                let wavData = try generateWAV(from: sampleEntry)
-                let filename = sanitizeFilename(sampleEntry.name) + ".wav"
-                let fileURL = destinationURL.appendingPathComponent(filename)
-                
-                try wavData.write(to: fileURL)
-                
-                extractedCount += 1
-                totalSize += Int64(wavData.count)
-                
-            } catch {
-                errors.append("Failed to extract \(sampleEntry.name): \(error.localizedDescription)")
-            }
-        }
-        
-        progress("Complete!", 1.0)
-        
-        return ExtractionResult(
-            samplesExtracted: extractedCount,
-            totalSize: totalSize,
-            destinationURL: destinationURL,
-            errors: errors
-        )
+        guard let bank = try? EmaxBank(data: bankData) else { throw ExtractionError.invalidBankFormat }
+        return writeWAVs(bank, baseName: bankURL.deletingPathExtension().lastPathComponent,
+                         to: destinationURL, progress: progress)
     }
     
     /// Extract samples from an image's bank (via cluster chain)
@@ -76,67 +42,36 @@ struct SampleExtractor {
         progress: @escaping (String, Double) -> Void
     ) async throws -> ExtractionResult {
         
-        // Parse file system
         let fs = try EmaxIIParser.parseHDImage(at: imageURL)
-        
-        // Read image data
-        let imageData = try Data(contentsOf: imageURL)
-        
-        // Find bank
-        guard let bank = fs.banks.first(where: { $0.name == bankName }) else {
+        guard let entry = fs.banks.first(where: { $0.name == bankName }) else {
             throw ExtractionError.bankNotFound(bankName)
         }
-        
-        // Read bank data from cluster chain
-        let clusterSize = fs.clusterSize
-        let clusterAreaOffset = fs.clusterAreaStartOffset  // one cluster before the data area
-        var bankData = Data()
-        
-        for cluster in bank.clusterChain {
-            let offset = clusterAreaOffset + cluster * clusterSize  // clusters numbered from 1
-            guard offset + clusterSize <= imageData.count else {
-                throw ExtractionError.corruptedClusterChain
-            }
-            bankData.append(imageData[offset..<offset + clusterSize])
+        guard let bankData = EmaxIIParser.readBankData(from: imageURL, entry: entry, clusterSize: fs.clusterSize,
+                                                       clusterAreaStartSector: fs.clusterAreaStartSector) else {
+            throw ExtractionError.corruptedClusterChain
         }
-        
-        // Parse bank samples
-        guard let sampleData = EmaxIIParser.extractSampleData(from: bankData) else {
-            throw ExtractionError.invalidBankFormat
-        }
-        
-        // Extract samples (same as above)
-        var extractedCount = 0
-        var totalSize: Int64 = 0
-        var errors: [String] = []
-        
-        for (index, sampleEntry) in sampleData.samples.enumerated() {
-            let progressValue = Double(index) / Double(sampleData.samples.count)
-            progress("Extracting \(sampleEntry.name)...", progressValue)
-            
+        guard let bank = try? EmaxBank(data: bankData) else { throw ExtractionError.invalidBankFormat }
+        return writeWAVs(bank, baseName: bankName, to: destinationURL, progress: progress)
+    }
+
+    /// Writes every sample as <base>_S<n>.WAV, byte-identical to EMXP's "Extract all Samples
+    /// to WAV Files" (16-bit mono, smpl loop chunk for looped samples).
+    func writeWAVs(_ bank: EmaxBank, baseName: String, to destinationURL: URL,
+                   progress: @escaping (String, Double) -> Void) -> ExtractionResult {
+        let base = sanitizeFilename(baseName.isEmpty ? bank.name : baseName)
+        let width = bank.samples.count >= 10 ? 2 : 1
+        var count = 0, total: Int64 = 0, errors: [String] = []
+        for (i, s) in bank.samples.enumerated() {
+            let name = base + "_S" + String(format: "%0\(width)d", s.id) + ".WAV"
+            progress(name, Double(i) / Double(max(bank.samples.count, 1)))
+            let data = EmaxBank.wavData(for: s)
             do {
-                let wavData = try generateWAV(from: sampleEntry)
-                let filename = sanitizeFilename(sampleEntry.name) + ".wav"
-                let fileURL = destinationURL.appendingPathComponent(filename)
-                
-                try wavData.write(to: fileURL)
-                
-                extractedCount += 1
-                totalSize += Int64(wavData.count)
-                
-            } catch {
-                errors.append("Failed to extract \(sampleEntry.name): \(error.localizedDescription)")
-            }
+                try data.write(to: destinationURL.appendingPathComponent(name))
+                count += 1; total += Int64(data.count)
+            } catch { errors.append("\(name): \(error.localizedDescription)") }
         }
-        
-        progress("Complete!", 1.0)
-        
-        return ExtractionResult(
-            samplesExtracted: extractedCount,
-            totalSize: totalSize,
-            destinationURL: destinationURL,
-            errors: errors
-        )
+        progress("Klart", 1)
+        return ExtractionResult(samplesExtracted: count, totalSize: total, destinationURL: destinationURL, errors: errors)
     }
     
     // MARK: - WAV Generation

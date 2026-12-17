@@ -107,12 +107,60 @@ class SampleConverter {
     
     // MARK: - Build EB2 bank
     
-    /// Create an EMAX II .EB2 bank from loaded samples
+    /// Create an EMAX II .EB2 bank from loaded samples (each keeps its key range and root key).
     static func buildEB2Bank(bankName: String, samples: [LoadedSample]) throws -> Data {
-        // The bank layout built below does not match what the EMAX II expects (the
-        // sampler shows "SCSI: EOF Error!" or a blank screen), so refuse rather than
-        // write a broken bank. Convert audio with EMXP and import the .EB2 instead.
-        throw ConvertError.conversionFailed("EmaxForge kan ännu inte bygga EMAX II-banker från ljudfiler. Konvertera med EMXP och lägg in .EB2-filen.")
+        guard !samples.isEmpty else { throw ConvertError.emptyInput }
+        // Names that sort in input order, so key ranges line up with the builder's sorted input.
+        let wavs = samples.enumerated().map { i, s -> WAVFile in
+            let words = s.pcmData.withUnsafeBytes { Array($0.bindMemory(to: Int16.self)) }.map { Int16(littleEndian: $0) }
+            return WAVFile(name: String(format: "%04d", i), sampleRate: Int(s.originalSampleRate.rounded()), channels: [words])
+        }
+        var opts = EmaxBankBuilder.Options()
+        opts.bankName = emaxName(bankName)
+        opts.keyRanges = samples.map { s in
+            (low: emaxKey(Int(s.lowKey)), high: emaxKey(Int(s.highKey)), original: emaxKey(Int(s.rootKey)))
+        }
+        return try EmaxBankBuilder.build(wavs: wavs, options: opts).serialized()
+    }
+
+    /// Builds a bank straight from audio files with EmaxForge's own builder (no EMXP).
+    /// Several files: EMXP's layout, one key each from C1, stereo files as L/R voice pairs.
+    /// One file: spread over the whole keyboard with its root at the WAV's unity note (or C3).
+    static func buildBank(audioURLs: [URL], bankName: String) throws -> EmaxBank {
+        guard !audioURLs.isEmpty else { throw ConvertError.emptyInput }
+        let wavs = try audioURLs.map(loadEmaxAudio)
+        var opts = EmaxBankBuilder.Options()
+        opts.bankName = emaxName(bankName)
+        if wavs.count == 1 {
+            opts.keyRanges = [(low: 0, high: 87, original: emaxKey(wavs[0].unityNote ?? 60))]
+        }
+        return try EmaxBankBuilder.build(wavs: wavs, options: opts)
+    }
+
+    /// Reads WAV (any PCM depth or float, with loop points) or, through AVFoundation, AIFF/MP3/M4A/FLAC.
+    static func loadEmaxAudio(_ url: URL) throws -> WAVFile {
+        if url.pathExtension.lowercased() == "wav", let w = try? WAVFile(url: url) { return w }
+        let file: AVAudioFile
+        do { file = try AVAudioFile(forReading: url) } catch { throw ConvertError.readError("\(url.lastPathComponent): \(error.localizedDescription)") }
+        let format = file.processingFormat
+        guard let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: AVAudioFrameCount(file.length)) else {
+            throw ConvertError.conversionFailed("Could not create audio buffer")
+        }
+        try file.read(into: buffer)
+        guard let data = buffer.floatChannelData else { throw ConvertError.unsupportedFormat(url.pathExtension) }
+        let n = Int(buffer.frameLength)
+        let chans = (0..<min(Int(format.channelCount), 2)).map { c in
+            (0..<n).map { i in Int16(max(-32768, min(32767, (data[c][i] * 32767).rounded()))) }
+        }
+        return WAVFile(name: url.lastPathComponent, sampleRate: Int(format.sampleRate.rounded()), channels: chans)
+    }
+
+    /// MIDI note → EMAX key number (0 = A-1 = MIDI 21), clamped to the 88 keys.
+    private static func emaxKey(_ midi: Int) -> Int { max(0, min(87, midi - 21)) }
+
+    private static func emaxName(_ name: String) -> String {
+        let n = String(name.uppercased().prefix(12)).trimmingCharacters(in: .whitespaces)
+        return n.isEmpty ? "PRESET 0" : n
     }
 
     /// Previous, unverified bank builder; kept for reference until the format is mapped.
@@ -302,24 +350,18 @@ class SampleConverter {
     
     /// Convert audio files directly to an .EB2 bank file
     static func convertToEB2(audioURLs: [URL], bankName: String, outputURL: URL) throws {
-        let samples = try loadMultiSamples(urls: audioURLs)
-        let bankData = try buildEB2Bank(bankName: bankName, samples: samples)
-        try bankData.write(to: outputURL)
+        try buildBank(audioURLs: audioURLs, bankName: bankName).serialized().write(to: outputURL)
     }
-    
+
     /// Convert audio files and import directly into an HD image
     static func convertAndImport(audioURLs: [URL], bankName: String, imageURL: URL) throws -> BankImporter.ImportResult {
-        let samples = try loadMultiSamples(urls: audioURLs)
-        let bankData = try buildEB2Bank(bankName: bankName, samples: samples)
-        
-        // Write to temp file, then import
+        let bankData = try buildBank(audioURLs: audioURLs, bankName: bankName).serialized()
         let tempURL = FileManager.default.temporaryDirectory
             .appendingPathComponent(UUID().uuidString)
             .appendingPathExtension("EB2")
         try bankData.write(to: tempURL)
         defer { try? FileManager.default.removeItem(at: tempURL) }
-        
-        return try BankImporter.importBank(eb2URL: tempURL, into: imageURL, allowDuplicate: true)
+        return try BankImporter.importBank(eb2URL: tempURL, into: imageURL, allowDuplicate: true, bankName: bankName)
     }
 }
 
