@@ -34,7 +34,7 @@ Keys in SysEx are 0–87 (MIDI note − 21). Level: 0 = primary, 1 = secondary, 
 
 | Send | What | Status |
 |---|---|---|
-| `F0 18 02 1A lo hi ll nn vv F7` | Change voice parameter `nn` to `vv` for the voices on keys lo–hi (0 57 = whole keyboard), level ll | Spec |
+| `F0 18 02 1A lo hi ll nn vv F7` | Change voice parameter `nn` to `vv` for the voices on keys lo–hi (0 57 = whole keyboard), level ll | Verified 2026-12-17: filter cutoff sweep on keys 29–41, every write answered with Ready (`F0 18 02 38 F7`), read-back matched, restored to 116. About 8 writes/s used. |
 | `F0 18 02 1B pp nn vv F7` | Change preset parameter (pp 127 = current preset) | Spec |
 | `F0 18 02 1E pp F7` | Change current preset | Spec |
 | `F0 18 02 10 bb F7` | Load bank bb from disk (0 floppy, 1–99 hard disk) | Spec |
