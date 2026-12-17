@@ -129,57 +129,55 @@ class DiskFormatter {
     
     // MARK: - Format HD Image
     
-    /// Format an EMAX II .hda image (wipe banks, optionally keep OS)
+    /// Format an EMAX II .hda image (wipe banks, optionally keep OS).
+    ///
+    /// Rebuilds the metadata the way EMXP does (EmaxIIFormatter) for the image's own
+    /// geometry, and puts the OS back at cluster 1 when `keepOS` is set.
     static func formatImage(at imageURL: URL, options: FormatOptions = FormatOptions()) throws {
-        let handle = try FileHandle(forUpdating: imageURL)
-        defer { handle.closeFile() }
-        
-        let fileSize = Int(handle.seekToEndOfFile())
+        let image = try Data(contentsOf: imageURL, options: .alwaysMapped)
+        let fileSize = image.count
         guard fileSize >= 0x2000 else { throw FormatterError.readError }
-        
-        // Read current header to get geometry
-        handle.seek(toFileOffset: 0)
-        let headerData = handle.readData(ofLength: 512)
-        let magic = String(data: headerData[0..<4], encoding: .ascii) ?? ""
-        guard magic == "EMX2" else { throw FormatterError.notEmaxImage }
-        
-        // Get template (from header or size)
-        guard let tmpl = templateFromHeader(headerData) ?? templateForSize(fileSize) else {
+        guard image.starts(with: Array("EMX2".utf8)) else { throw FormatterError.notEmaxImage }
+
+        let header = image.prefix(512)
+        let storedLBA = EmaxIIDiskLayout.u32(header, 0x2A)
+        let lastLBA = storedLBA > 0 ? storedLBA : EmaxIIDiskLayout.u32(header, 0x04)
+        let g = EmaxIIFormatter.geometry(lastLBA: lastLBA)
+        guard g.bntStart == EmaxIIDiskLayout.u32(header, 0x10),
+              g.dataStart == EmaxIIDiskLayout.u32(header, 0x20),
+              g.clusters == EmaxIIDiskLayout.u32(header, 0x24),
+              g.imageBytes <= fileSize else {
             throw FormatterError.unknownDiskSize(fileSize / (1024 * 1024))
         }
-        
-        // Read OS data if preserving
+
         var osData: Data?
         if options.keepOS {
-            // Read OS from cluster 1 (0-based: caOffset + 1 * clusterSize).
-            // Verified against HD0.hda: FAT[1]=0x7FFF, OS data at caOffset+clusterSize.
-            let clusterAreaStart = UInt64(tmpl.clusterAreaStartSector) * 512
-            let osOffset = clusterAreaStart + UInt64(tmpl.clusterSize)  // cluster 1, 0-based
-            handle.seek(toFileOffset: osOffset)
-            let data = handle.readData(ofLength: tmpl.clusterSize)
-            // Check if non-zero (OS present)
-            if data.contains(where: { $0 != 0 }) {
-                osData = data
+            osData = try? EmaxIIFormatter.osData(fromImage: image)
+            if let os = osData, os.count > EmaxIIFormatter.osReservedSectors * EmaxIIFormatter.sectorSize {
+                osData = Data(os.prefix(EmaxIIFormatter.osReservedSectors * EmaxIIFormatter.sectorSize))
             }
         }
-        
-        // Full format: zero everything first
+
+        var head = EmaxIIFormatter.metadata(for: g, osInstalled: osData != nil)
+        if let os = osData { head.append(os) }
+
+        let handle = try FileHandle(forUpdating: imageURL)
+        defer { try? handle.close() }
+        try handle.seek(toOffset: 0)
+        try handle.write(contentsOf: head)
+
+        // Full format: zero the rest of the image
         if !options.quickFormat {
-            handle.seek(toFileOffset: 0)
-            let zeroChunk = Data(count: 65536)
-            var written = 0
+            let zeroChunk = Data(count: 1 << 20)
+            var written = head.count
             while written < fileSize {
-                let chunk = min(65536, fileSize - written)
-                handle.write(zeroChunk.prefix(chunk))
-                written += chunk
+                let n = min(zeroChunk.count, fileSize - written)
+                try handle.write(contentsOf: zeroChunk.prefix(n))
+                written += n
             }
         }
-        
-        // Write correct header from template
-        try writeFormattedStructure(handle: handle, template: tmpl, imageSize: fileSize, osData: osData)
-        
-        handle.synchronizeFile()
-        
+        try handle.synchronize()
+
         // Auto-verify after format
         let verify = DiskVerifier.verify(imageURL: imageURL)
         if !verify.passed {
@@ -191,7 +189,7 @@ class DiskFormatter {
         }
         print("✅ Format complete: \(imageURL.lastPathComponent) [\(verify.summary)]")
     }
-    
+
     private static func writeFormattedStructure(handle: FileHandle, template tmpl: DiskTemplate, imageSize: Int, osData: Data?) throws {
         // === Header (sector 0) ===
         var header = Data(count: 512)

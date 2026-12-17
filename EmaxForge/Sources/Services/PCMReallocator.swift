@@ -67,9 +67,9 @@ class PCMReallocator {
         var clusterAreaOffset: UInt64 { UInt64(clusterAreaStartSector) * 512 }
         var bntOffset: UInt64 { UInt64(bntStartSector) * 512 }
 
-        /// 0-based cluster → byte offset in image  (verified vs EmaxIIFileSystem.swift)
+        /// Cluster (numbered from 1) → byte offset in image
         func clusterOffset(_ cluster: Int) -> UInt64 {
-            clusterAreaOffset + UInt64(cluster) * UInt64(clusterSize)
+            UInt64(EmaxIIDiskLayout.clusterOffset(cluster, dataStart: Int(clusterAreaOffset), clusterBytes: clusterSize))
         }
     }
 
@@ -86,21 +86,9 @@ class PCMReallocator {
         let caStartSector   = Int(header.readU32LE(at: 0x20))
         let totalClusters   = Int(header.readU32LE(at: 0x24))
 
-        // Cluster size from header[0x04]. Do NOT require % 512 == 0 — the EMAX II format
-        // stores opaque values that may not be sector-aligned (96 MB → 196352, 962 MB → 1969408).
-        // Trust header[0x04] when non-zero and within a sane range; fall back to geometric
-        // computation only when it is absent (zero).
-        let headerCS = Int(header.readU32LE(at: 0x04))
-        let clusterSize: Int
-        if headerCS > 0 && headerCS <= 4_194_304 {
-            clusterSize = headerCS
-        } else {
-            let diskSizeSectors   = Int(fileSize / 512)
-            let sectorsPerCluster = totalClusters > 0
-                ? max((diskSizeSectors - caStartSector) / totalClusters, 1)
-                : 128
-            clusterSize = sectorsPerCluster * 512
-        }
+        // Cluster size from the cluster shift at header byte 0x28 (0x04 is the usable sector count).
+        let clusterSize = EmaxIIDiskLayout.clusterBytes(header: header)
+        _ = (fileSize, caStartSector)
 
         return DiskGeometry(
             clusterSize:            clusterSize,

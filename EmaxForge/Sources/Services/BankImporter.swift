@@ -12,13 +12,13 @@ import Foundation
 ///   [0-15]:  name, ASCII space/null padded to 16 bytes
 ///   [16-17]: bankIndex (U16 LE; 0x7800=OS, (slotIndex-1)*256 for user banks)
 ///   [18-19]: startCluster (U16 LE, actual FAT cluster index — what the EMAX II reads!)
-///   [20-21]: numPresets (U16 LE; set to 0 on import — written by EMAX II at load time)
-///   [22-23]: fieldA (unknown metadata; set to 0 on import — safe)
-///   [24-25]: fieldB (unknown metadata; set to 0 on import — safe)
+///   [20-21]: cluster count
+///   [22-23]: sectors used in the last cluster
+///   [24-25]: bytes used in the last sector (1...512)
 ///   [26-27]: flags = 0x0081 (ALWAYS for user banks)
 ///   [28-31]: zeros
 ///
-/// Cluster offset formula: ca_off + cluster * clusterSize  (0-based, verified vs EmaxIIFileSystem.swift)
+/// Cluster offset: data_start + (cluster - 1) * clusterSize (clusters numbered from 1; see EmaxIIDiskLayout)
 class BankImporter {
 
     enum ImportError: LocalizedError {
@@ -69,12 +69,10 @@ class BankImporter {
         var bntOffset: UInt64 { UInt64(bntStartSector) * 512 }
         var clusterAreaOffset: UInt64 { UInt64(clusterAreaStartSector) * 512 }
 
-        /// cluster → byte offset in image (0-based, verified vs EmaxIIFileSystem.swift):
-        ///   cluster 0 → ca_off               (e.g. STEEL DRUMS on HD0.hda)
-        ///   cluster 1 → ca_off + 1*cs
-        ///   cluster n → ca_off + n*cs
+        /// cluster → byte offset in image (clusters numbered from 1, cluster 1 = OS):
+        ///   cluster 1 → ca_off, cluster n → ca_off + (n-1)*cs
         func clusterOffset(_ cluster: Int) -> UInt64 {
-            clusterAreaOffset + UInt64(cluster) * UInt64(clusterSize)
+            UInt64(EmaxIIDiskLayout.clusterOffset(cluster, dataStart: Int(clusterAreaOffset), clusterBytes: clusterSize))
         }
     }
 
@@ -85,43 +83,32 @@ class BankImporter {
             throw ImportError.notEmaxImage
         }
 
-        // Cluster size from header[0x04]. Do NOT require % 512 == 0 — the EMAX II format
-        // stores opaque values that may not be sector-aligned (96 MB → 196352, 962 MB → 1969408).
-        // Trust header[0x04] when non-zero and within a sane range; fall back to geometric
-        // computation only when it is absent (zero).
-        let caStartSector = Int(header.readU32LE(at: 0x20))
+        // Cluster size comes from the cluster shift at header byte 0x28. (Header 0x04 is the
+        // number of usable sectors, not the cluster size.)
         let totalClusters = Int(header.readU32LE(at: 0x24))
-        let headerClusterSize = Int(header.readU32LE(at: 0x04))
-        let clusterSize: Int
-        if headerClusterSize > 0 && headerClusterSize <= 4_194_304 {
-            clusterSize = headerClusterSize
-        } else {
-            let diskSizeSectors = Int(fileSize / 512)
-            let sectorsPerCluster = totalClusters > 0
-                ? max((diskSizeSectors - caStartSector) / totalClusters, 1)
-                : 128
-            clusterSize = sectorsPerCluster * 512
-        }
+        let clusterSize = EmaxIIDiskLayout.clusterBytes(header: header)
+        _ = fileSize
 
         return DiskGeometry(
             clusterSize:            clusterSize,
             fatSectors:             header.readU32LE(at: 0x1C),
             bntStartSector:         header.readU32LE(at: 0x10),
-            maxBanks:               Int(header.readU32LE(at: 0x14)),
+            maxBanks:               EmaxIIDiskLayout.bankSlots(header: header) - 1,
             clusterAreaStartSector: header.readU32LE(at: 0x20),
             totalClusters:          totalClusters
         )
     }
 
     /// Import a single bank file (.EB2 or .raw) into an HD image
-    static func importBank(eb2URL: URL, into imageURL: URL, allowDuplicate: Bool = false) throws -> ImportResult {
+    static func importBank(eb2URL: URL, into imageURL: URL, allowDuplicate: Bool = false,
+                           bankName nameOverride: String? = nil) throws -> ImportResult {
 
         // EB2 filename IS the bank name — EB2 data starts with EMAX-encoded bytes, not ASCII
-        let bankData = try Data(contentsOf: eb2URL)
+        let bankData = EmaxIIDiskLayout.bankForDisk(try Data(contentsOf: eb2URL))
         guard bankData.count >= 512 else { throw ImportError.bankTooSmall }
 
         let bankName: String = {
-            var name = eb2URL.deletingPathExtension().lastPathComponent
+            var name = nameOverride ?? eb2URL.deletingPathExtension().lastPathComponent
             // Truncate to 14 chars (EMAX II limit)
             if name.count > 14 { name = String(name.prefix(14)) }
             return name
@@ -160,7 +147,7 @@ class BankImporter {
             guard end <= bntEarlyData.count else { break }
             // Use subdata(in:) to get a properly re-indexed copy (Data slice indices are absolute).
             let entry = bntEarlyData.subdata(in: start..<end)
-            guard !entry.allSatisfy({ $0 == 0x00 }) else { continue }
+            guard !EmaxIIDiskLayout.isFreeSlot(entry) else { continue }
             let existingName = String(data: entry[0..<16], encoding: .ascii)?
                 .trimmingCharacters(in: .init(charactersIn: "\0 ")) ?? ""
             if existingName == bankName && !allowDuplicate {
@@ -174,31 +161,38 @@ class BankImporter {
         // Determine used clusters by scanning FAT for non-free entries.
         // Free = 0x0000, Used = anything else (0x7FFF, 0x8080, 0x8000, or next cluster index).
         // Scan from index 0 — cluster 0 may be used (e.g. STEEL DRUMS on HD0.hda).
-        var usedClusters = Set<Int>()
-        for i in 0..<fat.count {
-            if fat[i] != 0x0000 {
-                usedClusters.insert(i)
+        // Clusters are numbered 1...totalClusters; FAT[0] is reserved. Prefer one contiguous
+        // run (as EMXP and the EMAX II lay banks out); fall back to the first free clusters.
+        let clusterRange = 1..<min(fat.count, geo.totalClusters + 1)
+        var freeClusters = [Int]()
+        var runStart = -1
+        for i in clusterRange {
+            if fat[i] == 0x0000 {
+                if runStart < 0 { runStart = i }
+                if i - runStart + 1 >= clustersNeeded {
+                    freeClusters = Array(runStart...i)
+                    break
+                }
+            } else {
+                runStart = -1
             }
         }
-
-        // Find free clusters (0-based, skip any that are in-use per FAT)
-        var freeClusters = [Int]()
-        for i in 0..<min(fat.count, geo.totalClusters + 1) {
-            if !usedClusters.contains(i) {
+        if freeClusters.isEmpty {
+            for i in clusterRange where fat[i] == 0x0000 {
                 freeClusters.append(i)
                 if freeClusters.count >= clustersNeeded { break }
             }
         }
 
         guard freeClusters.count >= clustersNeeded else {
-            let totalFree = (0..<min(fat.count, geo.totalClusters + 1))
+            let totalFree = (1..<min(fat.count, geo.totalClusters + 1))
                 .filter { fat[$0] == 0x0000 }.count
             throw ImportError.noFreeSpace(needed: clustersNeeded, available: totalFree)
         }
 
         let allocated = Array(freeClusters.prefix(clustersNeeded))
 
-        // Write bank data to clusters (0-based: cluster n → ca_off + n*cs)
+        // Write bank data to clusters (cluster n → data_start + (n-1)*cs)
         for (i, cluster) in allocated.enumerated() {
             let dataStart = i * geo.clusterSize
             let dataEnd   = min(dataStart + geo.clusterSize, bankData.count)
@@ -242,7 +236,7 @@ class BankImporter {
             let end   = start + 32
             guard end <= bntData.count else { break }
             let entry = bntData[start..<end]
-            if entry.allSatisfy({ $0 == 0x00 }) {
+            if EmaxIIDiskLayout.isFreeSlot(entry) {
                 slotIndex = i
                 break
             }
@@ -262,9 +256,9 @@ class BankImporter {
         //   +00..+0F  name, ASCII, space/null padded to 16 bytes
         //   +10..+11  bankIndex    (U16 LE: (slotIndex-1)*256 for user banks)
         //   +12..+13  startCluster (U16 LE: actual FAT cluster — what EMAX II hardware reads!)
-        //   +14..+15  numPresets   (U16 LE, set to 0 — EMAX II updates at load time)
-        //   +16..+17  fieldA       (unknown, set to 0 on import — safe)
-        //   +18..+19  fieldB       (unknown, set to 0 on import — safe)
+        //   +14..+15  cluster count
+        //   +16..+17  sectors used in the last cluster
+        //   +18..+19  bytes used in the last sector
         //   +1A..+1B  flags = 0x0081 (active bank entry, ALWAYS)
         //   +1C..+1F  zeros
 
@@ -275,14 +269,12 @@ class BankImporter {
         // [18-19]: startCluster (the actual FAT start cluster — EMAX II hardware reads this field)
         bntEntry.writeU16LE(UInt16(allocated[0]), at: 18)
 
-        // [20-21]: numPresets — set to 0 on import (EMAX II updates this field at load time)
-        bntEntry.writeU16LE(0x0000, at: 20)
-
-        // [22-23]: fieldA — set to 0 on import (safe per BANK_HANDLING_ANALYSIS.md)
-        bntEntry.writeU16LE(0x0000, at: 22)
-
-        // [24-25]: fieldB — set to 0 on import (safe per BANK_HANDLING_ANALYSIS.md)
-        bntEntry.writeU16LE(0x0000, at: 24)
+        // [20-25]: bank length — cluster count, sectors used in the last cluster, bytes used
+        // in the last sector. The EMAX II reads the bank by these; zeros give "EOF Error!".
+        let len = EmaxIIDiskLayout.lengthFields(length: bankData.count, clusterBytes: geo.clusterSize)
+        bntEntry.writeU16LE(UInt16(len.clusters), at: 20)
+        bntEntry.writeU16LE(UInt16(len.lastSectors), at: 22)
+        bntEntry.writeU16LE(UInt16(len.lastBytes), at: 24)
 
         // [26-27]: flags = 0x0081 (active entry, ALWAYS this value for user banks)
         bntEntry.writeU16LE(0x0081, at: 26)
@@ -346,7 +338,7 @@ class BankImporter {
         }
 
         var freeCount = 0
-        for i in 0..<min(fatArr.count, geo.totalClusters + 1) {
+        for i in 1..<min(fatArr.count, geo.totalClusters + 1) {
             if fatArr[i] == 0x0000 { freeCount += 1 }
         }
 

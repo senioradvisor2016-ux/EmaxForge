@@ -55,10 +55,10 @@ class DiskVerifier {
             return VerifyResult(passed: false, checks: checks, warnings: [])
         }
         
-        let clusterSize = Int(header.readU32LE(at: 0x04))
+        let clusterSize = EmaxIIDiskLayout.clusterBytes(header: header)  // from the cluster shift at 0x28
         let headerField0x0C = Int(header.readU32LE(at: 0x0C))
         let bntStartSector = Int(header.readU32LE(at: 0x10))
-        let maxBanks = Int(header.readU32LE(at: 0x14))
+        let maxBanks = EmaxIIDiskLayout.bankSlots(header: header) - 1
         let fatSectors = Int(header.readU32LE(at: 0x1C))
         let clusterAreaStart = Int(header.readU32LE(at: 0x20))
         let totalClusters = Int(header.readU32LE(at: 0x24))
@@ -67,7 +67,7 @@ class DiskVerifier {
         // FAT is ALWAYS at 0x400 (sector 2), but we note what header[0x0C] says
         checks.append(Check(name: "FAT location", passed: true, detail: "ALWAYS at 0x400 (header[0x0C]=\(headerField0x0C))"))
         checks.append(Check(name: "BNT start", passed: bntStartSector >= 2, detail: "sector \(bntStartSector) (0x\(String(bntStartSector * 512, radix: 16, uppercase: true)))"))
-        checks.append(Check(name: "Max banks", passed: maxBanks > 0 && maxBanks <= 200, detail: "\(maxBanks)"))
+        checks.append(Check(name: "Max banks", passed: maxBanks > 0, detail: "\(maxBanks)"))
         checks.append(Check(name: "Cluster area", passed: clusterAreaStart > bntStartSector, detail: "sector \(clusterAreaStart)"))
         checks.append(Check(name: "Total clusters", passed: totalClusters > 0 && totalClusters <= 2000, detail: "\(totalClusters)"))
         
@@ -227,14 +227,14 @@ class DiskVerifier {
         checks.append(Check(name: "Cluster area bounds", passed: boundsOK, detail: "Clusters end at 0x\(String(expectedEnd, radix: 16, uppercase: true)), file=0x\(String(fileSize, radix: 16, uppercase: true))"))
         
         // === OS data present (if OS entry exists) ===
-        // OS is at cluster 1 (0-based): clusterAreaOffset + 1 * clusterSize (verified vs OSManager.swift)
+        // OS is at cluster 1, which starts at the data area (clusters are numbered from 1)
         if osFound {
-            let osDataOffset = UInt64(clusterAreaOffset) + UInt64(clusterSize)
+            let osDataOffset = UInt64(clusterAreaOffset)
             if osDataOffset + 16 <= UInt64(fileSize) {
                 handle.seek(toFileOffset: osDataOffset)
                 let osSnippet = handle.readData(ofLength: 16)
                 let hasData = osSnippet.contains(where: { $0 != 0 })
-                checks.append(Check(name: "OS data present", passed: hasData, detail: hasData ? "Non-zero at cluster 1 (0-based)" : "⚠️ Cluster 1 is all zeros — OS may not boot"))
+                checks.append(Check(name: "OS data present", passed: hasData, detail: hasData ? "Non-zero at cluster 1" : "⚠️ Cluster 1 is all zeros — OS may not boot"))
             }
         }
         

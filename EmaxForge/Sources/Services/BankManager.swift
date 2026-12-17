@@ -5,7 +5,7 @@ import Foundation
 /// Verified disk layout (Mar 18 2026):
 ///   FAT:     ALWAYS at 0x400
 ///   BNT:     sector header[0x10]*512 (32-byte entries, NOT 64!)
-///   Clusters: 0-based — cluster n → ca_off + n * clusterSize  (verified vs EmaxIIFileSystem.swift)
+///   Clusters: numbered from 1 — cluster n → data_start + (n-1) * clusterSize (see EmaxIIDiskLayout)
 class BankManager {
     
     enum BankError: Error, LocalizedError {
@@ -44,9 +44,9 @@ class BankManager {
         var caOffset: Int { caStartSector * 512 }
         var maxSlots: Int { min(maxBanks + 1, bntSize / 32) }
         
-        /// 0-based: cluster n → caOffset + n*clusterSize  (verified vs EmaxIIFileSystem.swift)
+        /// Clusters are numbered from 1: cluster n → caOffset + (n-1)*clusterSize
         func clusterOffset(_ cluster: Int) -> Int {
-            caOffset + cluster * clusterSize
+            EmaxIIDiskLayout.clusterOffset(cluster, dataStart: caOffset, clusterBytes: clusterSize)
         }
     }
     
@@ -55,17 +55,12 @@ class BankManager {
         let magic = String(data: data[0..<4], encoding: .ascii) ?? ""
         guard magic == "EMX2" else { throw BankError.invalidDiskStructure }
 
-        // Cluster size from header[0x04]. Do NOT require % 512 == 0 — the EMAX II format
-        // stores opaque byte-count values that may not be sector-aligned (e.g. 96 MB → 196352,
-        // % 512 = 256; 962 MB → 1969408, % 512 = 256). Trust if non-zero and ≤ 4 MB.
-        let rawCS = Int(data.readU32LE(at: 0x04))
-        guard rawCS > 0 && rawCS <= 4_194_304 else {
-            throw BankError.operationFailed("Invalid cluster size in header: \(rawCS)")
-        }
+        // Cluster size from the cluster shift at header byte 0x28 (0x04 is the usable sector count).
+        let rawCS = EmaxIIDiskLayout.clusterBytes(header: data.prefix(512))
         return Geo(
             clusterSize:    rawCS,
             bntStartSector: Int(data.readU32LE(at: 0x10)),
-            maxBanks:       Int(data.readU32LE(at: 0x14)),
+            maxBanks:       EmaxIIDiskLayout.bankSlots(header: data.prefix(512)) - 1,
             fatSectors:     Int(data.readU32LE(at: 0x1C)),
             caStartSector:  Int(data.readU32LE(at: 0x20)),
             totalClusters:  Int(data.readU32LE(at: 0x24))
@@ -124,12 +119,12 @@ class BankManager {
         
         print("🗑️  Deleting bank '\(bankName)' at slot \(found.slot), cluster \(found.cluster)")
         
-        // Free FAT chain (cluster 0 is valid — 0-based addressing)
+        // Free FAT chain (clusters are numbered from 1; FAT[0] is reserved)
         var currentCluster = found.cluster
         var freedClusters = 0
         var visited = Set<Int>()
 
-        while currentCluster >= 0 && currentCluster < geo.fatSize / 2 {
+        while currentCluster > 0 && currentCluster < geo.fatSize / 2 {
             guard !visited.contains(currentCluster) else {
                 print("⚠️  FAT loop at cluster \(currentCluster)")
                 break
@@ -202,8 +197,8 @@ class BankManager {
         var bankData = Data()
         var visited = Set<Int>()
         
-        // Cluster 0 is valid — 0-based addressing
-        while currentCluster >= 0 && currentCluster < geo.fatSize / 2 {
+        // Clusters are numbered from 1; FAT[0] is reserved
+        while currentCluster > 0 && currentCluster < geo.fatSize / 2 {
             guard !visited.contains(currentCluster) else {
                 throw BankError.operationFailed("FAT chain loop at cluster \(currentCluster)")
             }
@@ -224,12 +219,15 @@ class BankManager {
             currentCluster = next
         }
 
-        // Trim trailing zeros (sector-aligned)
-        var trimmedSize = bankData.count
-        while trimmedSize > 0 && bankData[trimmedSize - 1] == 0 { trimmedSize -= 1 }
-        trimmedSize = ((trimmedSize + 511) / 512) * 512
+        // Exact bank length from the BNT entry (cluster count, sectors in last cluster,
+        // bytes in last sector); fall back to the whole chain when those fields are unset.
+        let exact = EmaxIIDiskLayout.bankLength(clusterCount: Int(entry.numPresets),
+                                                lastSectors: Int(entry.fieldA),
+                                                lastBytes: Int(entry.fieldB),
+                                                clusterBytes: geo.clusterSize)
+        let trimmedSize = min(exact ?? bankData.count, bankData.count)
         
-        try bankData.prefix(trimmedSize).write(to: outputURL)
+        try EmaxIIDiskLayout.bankForFile(bankData.prefix(trimmedSize)).write(to: outputURL)
         print("✅ Exported → \(outputURL.lastPathComponent) (\(trimmedSize) bytes)")
     }
     
@@ -248,7 +246,8 @@ class BankManager {
         
         try exportBank(entry: entry, from: sourceImageURL, to: tempEB2,
                        clusterSize: clusterSize, clusterAreaStartSector: clusterAreaStartSector)
-        _ = try BankImporter.importBank(eb2URL: tempEB2, into: destinationImageURL)
+        _ = try BankImporter.importBank(eb2URL: tempEB2, into: destinationImageURL,
+                                        bankName: entry.name)
     }
     
     // MARK: - Defragment

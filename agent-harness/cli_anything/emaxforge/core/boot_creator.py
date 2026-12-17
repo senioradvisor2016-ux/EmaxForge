@@ -1,6 +1,7 @@
 """Boot disk creation operations for EmaxForge CLI-Anything harness"""
 
 import shutil
+import struct
 from pathlib import Path
 
 
@@ -8,16 +9,9 @@ from pathlib import Path
 # Constants
 # ---------------------------------------------------------------------------
 
-VALID_SIZES = [96, 239, 481, 633, 962]
+from cli_anything.emaxforge.core import emax2_format as fmt
 
-# Map MB → EZ2 template filename
-TEMPLATE_MAP = {
-    96:  "EMAXII_IMAGE_96.EZ2",
-    239: "EMAXII_IMAGE_239.EZ2",
-    481: "EMAXII_IMAGE_481.EZ2",
-    633: "EMAXII_IMAGE_633.EZ2",
-    962: "EMAXII_IMAGE_962.EZ2",
-}
+VALID_SIZES = [96, 239, 481, 633, 962]  # EMXP presets; any 1-1024 MB also works
 
 # Offsets within EMAX II disk image
 BOOT_SIG_OFFSET    = 0x1FE       # 510
@@ -31,6 +25,14 @@ BOOT_SIGS_BY_SIZE = {
     962: (0xD7, 0xAD),
 }
 VALID_BOOT_SIGS = set(BOOT_SIGS_BY_SIZE.values())
+# Exact EMXP template sizes in bytes (they don't divide evenly by 1 MB)
+VALID_BYTE_SIZES = {
+    96:  100528128,
+    239: 250398720,
+    481: 503900160,
+    633: 663302144,
+    962: 1007765504,
+}
 FAT_OFFSET         = 0x400       # 1024
 CATALOG_OFFSET     = 0x1000      # 4096
 CATALOG_ENTRY_SIZE = 0x40        # 64 bytes
@@ -42,129 +44,60 @@ OS_VERSION_OFFSET  = 0x20        # within header (32 bytes in)
 # ---------------------------------------------------------------------------
 
 def create_boot_disk(size_mb: int, output_path: str, os_version: str = "2.14",
-                     scsi_id: int = 1) -> dict:
+                     scsi_id: int = 1, os_path: str = None) -> dict:
     """
-    Create an EMAX II boot disk image from the built-in templates.
-    Writes OS data to cluster 1 (template only has structure, no OS bytes).
+    Create a bootable EMAX II hard disk image from scratch, the way EMXP does
+    ("Create new (blank) EMAX-II Hard Disk Image" + select OS). No templates.
 
     Args:
-        size_mb:     Disk size in MB (96, 239, 481, 633, or 962)
-        output_path: Destination .hda file path
-        os_version:  EMAX II OS version string (embedded in header)
+        size_mb:     96, 239, 481, 633 or 962 (EMXP presets) or any 1-1024 MB
+        output_path: Destination .hda/.ez2 file path
+        os_version:  Label only; the real version is read from the OS file
         scsi_id:     ZuluSCSI SCSI ID (1 = primary boot)
+        os_path:     EMAX-II OS: an EMXP .EMX OS file or an existing EMAX II disk
+                     image with an OS. Defaults to the bundled emax2_os.bin.
 
     Returns:
         Dict with boot disk info
     """
-    import struct
-
-    if size_mb not in VALID_SIZES:
-        raise ValueError(f"Invalid size {size_mb} MB. Valid: {VALID_SIZES}")
-
-    template_path = _find_template(size_mb)
-
     output = Path(output_path)
     output.parent.mkdir(parents=True, exist_ok=True)
 
-    # Copy template
-    shutil.copy2(template_path, output)
+    source = Path(os_path) if os_path else _find_os_bin()
+    if source is None or not source.exists():
+        raise FileNotFoundError("EMAX II OS not found (emax2_os.bin or --os file)")
+    os_data = fmt.load_os_data(str(source))
+    detected = fmt.emx_os_version(source.read_bytes()) if source.stat().st_size == fmt.EMX_OS_FILE_BYTES else None
 
-    # Post-template fixes: status byte, OS entry flags, OS data
-    os_bin = _find_os_bin()
-    with open(output, 'r+b') as f:
-        # Read header geometry
-        f.seek(0)
-        hdr = f.read(512)
-        bnt_start_sec   = struct.unpack_from('<I', hdr, 0x10)[0]
-        ca_start_sector = struct.unpack_from('<I', hdr, 0x20)[0]
-        total_clusters  = struct.unpack_from('<I', hdr, 0x24)[0]
-        ca_offset       = ca_start_sector * 512
+    g = fmt.create_image(str(output), size_mb=size_mb, os_data=os_data)
 
-        # Compute cluster size from geometry (not from header field 0x04 which is wrong)
-        disk_size_sectors = output.stat().st_size // 512
-        sects_per_cluster = (disk_size_sectors - ca_start_sector) // total_clusters
-        cluster_size      = sects_per_cluster * 512
-
-        # 1. FAT[0] at 0x200: 0x09 = bootable empty (EMXP standard for new boot disk)
-        #    0x0F = boot disk with banks added later
-        f.seek(0x200)
-        f.write(b'\x09')
-
-        # 2. Clear BNT area (template has 0x42 fill = garbage entries)
-        # Preserve slot 0 (OS entry, 32 bytes), zero rest
-        bnt_offset = bnt_start_sec * 512
-        ca_offset_for_bnt = ca_start_sector * 512
-        bnt_size = ca_offset_for_bnt - bnt_offset
-        f.seek(bnt_offset)
-        slot0 = bytearray(f.read(32))
-        # Fix slot 0 flags: 0x0081 (active)
-        struct.pack_into('<H', slot0, 26, 0x0081)
-        # Write clean BNT: slot 0 + zeros
-        f.seek(bnt_offset)
-        f.write(bytes(slot0))
-        f.write(b'\x00' * (bnt_size - 32))
-
-        # 3. Write OS data to correct cluster (from BNT slot 0 startCluster field)
-        #    and mark all OS clusters in FAT as used.
-        #
-        # BUG HISTORY: os was wrongly written to ca_offset (cluster 0 area base),
-        # but BNT slot 0 says startCluster=0x7800 (cluster idx 240 for 96 MB disks).
-        # Bank allocator then assigned cluster 240 to sample banks → overwrites OS!
-        #
-        # FIX: Read startCluster from BNT slot 0, compute correct byte offset,
-        #      write OS there, and mark those clusters as USED in FAT.
-        # Read OS location from BNT slot 0
-        f.seek(bnt_offset)
-        slot0_raw = bytearray(f.read(32))
-        os_start_cluster = struct.unpack_from('<H', slot0_raw, 18)[0]  # BNT +18 = startCluster (1-based)
-        os_cluster_count = struct.unpack_from('<H', slot0_raw, 20)[0]  # BNT +20 = clusterCount
-
-        # Convert 1-based cluster index to byte offset
-        os_cluster_idx     = os_start_cluster  # already 1-based (cluster 1 = OS)
-        os_byte_offset     = ca_offset + (os_cluster_idx - 1) * cluster_size
-
-        # How many clusters does the OS span?
-        os_clusters_needed = os_cluster_count if os_cluster_count > 0 else 1
-
-        if os_bin:
-            os_data = os_bin.read_bytes()
-            f.seek(os_byte_offset)
-            write_data = os_data
-            if len(write_data) < os_clusters_needed * cluster_size:
-                write_data = write_data + b'\x00' * (os_clusters_needed * cluster_size - len(write_data))
-            f.write(write_data)
-            os_written = True
-        else:
-            os_written = False
-
-        # CRITICAL: Mark OS clusters in FAT as USED so bank allocator skips them.
-        # Without this, banks get assigned to OS clusters → OS overwritten → "disk not formatted"!
-        f.seek(0x400)
-        fat_bytes = bytearray(f.read(total_clusters * 2 + 4))
-        for i in range(os_clusters_needed):
-            cl = os_cluster_idx + i
-            if cl < total_clusters:
-                next_val = (os_cluster_idx + i + 1) if i < os_clusters_needed - 1 else 0x7FFF
-                struct.pack_into('<H', fat_bytes, cl * 2, next_val)
-        f.seek(0x400)
-        f.write(fat_bytes)
-
-    # Verify boot signature
-    data = bytearray(output.read_bytes())
-    actual_sig = (data[BOOT_SIG_OFFSET], data[BOOT_SIG_OFFSET + 1])
-    boot_ok = actual_sig in VALID_BOOT_SIGS
+    with open(output, "rb") as f:
+        sector0 = f.read(512)
+    boot_ok = struct.unpack_from("<H", sector0, 0x1FE)[0] == fmt.header_checksum(sector0)
 
     return {
         "path": str(output),
         "size_mb": size_mb,
-        "size_bytes": len(data),
+        "size_bytes": g["image_bytes"],
+        "clusters": g["clusters"],
+        "cluster_kb": g["cluster_bytes"] // 1024,
         "scsi_id": scsi_id,
-        "os_version": os_version,
+        "os_version": detected or os_version,
+        "os_source": str(source),
         "boot_signature_valid": boot_ok,
-        "os_written": os_written,
-        "template": template_path.name,
+        "os_written": True,
+        "template": None,
         "zuluscsi_name": _zuluscsi_name(scsi_id),
     }
+
+
+def create_blank_disk(size_mb: int, output_path: str) -> dict:
+    """Create a blank (no OS) EMAX II hard disk image, identical to EMXP's 'leave OS blank'."""
+    output = Path(output_path)
+    output.parent.mkdir(parents=True, exist_ok=True)
+    g = fmt.create_image(str(output), size_mb=size_mb)
+    return {"path": str(output), "size_mb": size_mb, "size_bytes": g["image_bytes"],
+            "clusters": g["clusters"], "cluster_kb": g["cluster_bytes"] // 1024}
 
 
 def verify_boot_disk(disk_path: str) -> dict:
@@ -188,14 +121,19 @@ def verify_boot_disk(disk_path: str) -> dict:
     data = p.read_bytes()
     checks = []
 
-    # 1. Boot signature
-    actual_sig = (data[BOOT_SIG_OFFSET], data[BOOT_SIG_OFFSET + 1]) if len(data) > BOOT_SIG_OFFSET + 1 else (0, 0)
-    sig_ok = actual_sig in VALID_BOOT_SIGS
+    # 1. Boot signature = header checksum (sum of the first 255 LE words of sector 0).
+    #    EMXP computes it per disk, so it differs between sizes.
+    if len(data) >= 512:
+        actual_sig = (data[BOOT_SIG_OFFSET], data[BOOT_SIG_OFFSET + 1])
+        sig_ok = data[:4] == b"EMX2" and \
+            struct.unpack_from("<H", data, BOOT_SIG_OFFSET)[0] == fmt.header_checksum(data[:512])
+    else:
+        actual_sig, sig_ok = (0, 0), False
     checks.append({
         "name": "Boot signature",
         "passed": sig_ok,
         "message": f"0x{actual_sig[0]:02X} 0x{actual_sig[1]:02X} "
-                   f"({'OK' if sig_ok else 'not a recognized EMXP boot signature'})",
+                   f"({'OK' if sig_ok else 'header checksum does not match'})",
     })
 
     # 2. FAT entry 0
@@ -216,25 +154,27 @@ def verify_boot_disk(disk_path: str) -> dict:
         "message": f"0x{fat_entry1:04X} ({'chain present' if fat1_ok else 'empty - no OS'})",
     })
 
-    # 4. Catalog OS entry
-    cat_name = data[CATALOG_OFFSET:CATALOG_OFFSET + 16].rstrip(b'\x00')
-    catalog_ok = len(cat_name) > 0
+    # 4. Catalog OS entry (first entry of the bank name table, header field 0x10)
+    bnt = struct.unpack_from("<I", data, 0x10)[0] * 512 if len(data) >= 0x14 else CATALOG_OFFSET
+    cat_name = data[bnt:bnt + 14].rstrip(b'\x00 ')
+    catalog_ok = cat_name == b"EMAX2 Software"
+    os_flag = data[bnt + 26] if len(data) > bnt + 26 else 0
     checks.append({
         "name": "Catalog OS entry",
         "passed": catalog_ok,
-        "message": cat_name.decode("latin-1", errors="replace") if catalog_ok else "(empty)",
+        "message": (cat_name.decode("latin-1", errors="replace") +
+                    (" (OS installed)" if os_flag == 0x81 else " (OS area empty)")) if catalog_ok else "(empty)",
     })
 
-    # 5. File size — EMXP sizes don't divide evenly by 1MB, use known byte sizes
-    VALID_BYTE_SIZES = {
-        96:  100528128,   # Exact EMXP template sizes (verified)
-        239: 250398720,
-        481: 503900160,
-        633: 663302144,
-        962: 1007765504,
-    }
+    # 5. File size must match the geometry EMXP derives from the header's last LBA
     size_bytes = len(data)
-    size_ok = size_bytes in VALID_BYTE_SIZES.values()
+    expected = None
+    if len(data) >= 0x2E:
+        try:
+            expected = fmt.geometry(struct.unpack_from("<I", data, 0x2A)[0])["image_bytes"]
+        except Exception:
+            expected = None
+    size_ok = size_bytes == expected or size_bytes in VALID_BYTE_SIZES.values()
     size_mb = next((k for k, v in VALID_BYTE_SIZES.items() if v == size_bytes), size_bytes // (1024 * 1024))
     checks.append({
         "name": "File size",
@@ -308,24 +248,6 @@ def _find_os_bin() -> Path | None:
         if c.exists():
             return c
     return None
-
-
-def _find_template(size_mb: int) -> Path:
-    """Locate the EZ2 template file for the given size."""
-    filename = TEMPLATE_MAP[size_mb]
-    candidates = [
-        # Relative to this file → project root → Resources
-        Path(__file__).parents[4] / "EmaxForge" / "Resources" / "bootable_templates" / filename,
-        Path(__file__).parents[5] / "EmaxForge" / "Resources" / "bootable_templates" / filename,
-        Path(__file__).parents[4] / "Resources" / "bootable_templates" / filename,
-    ]
-    for c in candidates:
-        if c.exists():
-            return c
-    raise FileNotFoundError(
-        f"Template '{filename}' not found. Searched:\n" +
-        "\n".join(f"  {c}" for c in candidates)
-    )
 
 
 def _zuluscsi_name(scsi_id: int) -> str:

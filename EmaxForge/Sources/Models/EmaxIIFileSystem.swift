@@ -24,7 +24,9 @@ struct EmaxIIFileSystem {
     var userBanks: [BankCatalogEntry] { banks.filter { $0.bankIndex != 0x7800 } }
     
     /// Physical byte offset where cluster area begins
-    var clusterAreaStartOffset: UInt64 { UInt64(clusterAreaStartSector) * 512 }
+    /// Base for `clusterAreaStartOffset + cluster * clusterSize`: clusters are numbered from 1
+    /// (cluster 1 starts at the data start sector), so this is one cluster before the data area.
+    var clusterAreaStartOffset: Int { Int(clusterAreaStartSector) * 512 - clusterSize }
 }
 
 /// A single entry in the bank catalog (32 bytes at bntStartSector × 512;
@@ -272,15 +274,11 @@ enum EmaxIIParser {
         let magic = String(data: header[0..<4], encoding: .ascii) ?? ""
         guard magic == "EMX2" else { throw ParseError.invalidMagic }
         
-        // Cluster size from header[0x04]. Do NOT require % 512 == 0 — the EMAX II format
-        // stores opaque byte-count values that may not be sector-aligned (e.g. 96 MB → 196352,
-        // % 512 = 256; 962 MB → 1969408, % 512 = 256). Use if non-zero and ≤ 4 MB.
-        let rawCS = Int(header.readU32LE(at: 4))
-        let clusterSize = rawCS > 0 && rawCS <= 4_194_304 ? rawCS : 0
-        guard clusterSize > 0 else { throw ParseError.readError }
+        // Cluster size from the cluster shift at header byte 0x28 (0x04 is the usable sector count).
+        let clusterSize = EmaxIIDiskLayout.clusterBytes(header: header)
 
         let bntStartSector = header.readU32LE(at: 0x10)
-        let maxBanks = Int(header.readU32LE(at: 0x14))
+        let maxBanks = EmaxIIDiskLayout.bankSlots(header: header) - 1
         let fatSectors = Int(header.readU32LE(at: 0x1C))
         let clusterAreaStartSector = header.readU32LE(at: 0x20)
 
@@ -338,9 +336,9 @@ enum EmaxIIParser {
             //   +00..+0F  name (16 bytes)
             //   +10..+11  bankIndex  — 0x7800=OS marker, 0x0000/0x0100/0x0200...=user banks
             //   +12..+13  startCluster — actual FAT cluster (1=OS, 2+=user banks)
-            //   +14..+15  numPresets
-            //   +16..+17  fieldA (unknown)
-            //   +18..+19  fieldB (unknown)
+            //   +14..+15  cluster count            (stored as numPresets)
+            //   +16..+17  sectors used in last cluster (stored as fieldA)
+            //   +18..+19  bytes used in last sector    (stored as fieldB)
             //   +1A..+1B  flags = 0x0080 (OS) / 0x0081 (user bank)
             //   +1C..+1F  zeros
             let bankIndex = entry.readU16LE(at: 16)
@@ -371,7 +369,9 @@ enum EmaxIIParser {
                 fieldB: fieldB,
                 flags: flags,
                 clusterChain: chain,
-                sizeBytes: chain.count * clusterSize
+                sizeBytes: EmaxIIDiskLayout.bankLength(clusterCount: Int(numPresets), lastSectors: Int(fieldA),
+                                                       lastBytes: Int(fieldB), clusterBytes: clusterSize)
+                    ?? chain.count * clusterSize
             ))
         }
         
@@ -433,18 +433,26 @@ enum EmaxIIParser {
     // MARK: Bank data parsing
     
     static func parseBankData(_ data: Data) -> EmaxIIBankData? {
-        guard data.count >= 0x200 else { return nil }
-        
-        let format = detectBankFormat(data)
-        
-        switch format {
-        case .emx:
-            return parseBankData_EMX(data)
-        case .eb2:
-            return parseBankData_EB2(data)
+        // Banks on disk and in .EB2 files share one layout; EmaxBank decodes it (verified
+        // against EMXP and all 1830 factory banks). The older heuristics remain below but
+        // are no longer used.
+        guard let bank = try? EmaxBank(data: data) else { return nil }
+        let first = bank.usedPresets.first
+        let params = bank.samples.map { s -> SampleParameter in
+            let key = bank.presets.lazy.flatMap { $0.voices }.first { $0.sampleIndex == s.id - 1 }?.originalKey ?? 39
+            return SampleParameter(
+                index: s.id - 1, name: String(format: "Sample %03d", s.id),
+                startAddress: 0, endAddress: s.audio.count * 2, sampleRate: s.sampleRate,
+                loopStart: s.sustainLoop.start, loopEnd: s.sustainLoop.end, hasLoop: s.sustainLoopOn,
+                originalKey: key + 21, loopFlags: UInt8(s.flags & 0xFF))
         }
+        return EmaxIIBankData(
+            bankName: bank.name, numPresets: bank.usedPresets.count, numSamples: bank.samples.count,
+            totalSampleSize: bank.sampleWords * 2, sampleDataSize: bank.samples.reduce(0) { $0 + $1.audio.count * 2 },
+            sampleParameters: params, presetType: .singleA,
+            numZones: first.map { $0.zones.count } ?? 0, presetHeader: nil)
     }
-    
+
     /// Parse EMX format (full RAM image) — fixed offsets, param table at 0x10200
     private static func parseBankData_EMX(_ data: Data) -> EmaxIIBankData? {
         let bankName = extractString(from: data, offset: EmaxIIFormat.bankNameOffset, length: 16)
@@ -625,10 +633,9 @@ enum EmaxIIParser {
         
         var data = Data()
         for cluster in entry.clusterChain {
-            // 0-based cluster addressing: cluster n → caOffset + n × clusterSize
+            // Clusters are numbered from 1: cluster n → data start + (n-1) × clusterSize.
             // cluster 0 = reserved (FAT[0]=0x8000); cluster 1 = OS; cluster 2+ = banks.
-            // Verified against HD0.hda (May 2026) and EmaxIIFileSystem.swift.
-            let physicalOffset = clusterAreaStart + UInt64(cluster) * UInt64(clusterSize)
+            let physicalOffset = UInt64(EmaxIIDiskLayout.clusterOffset(cluster, dataStart: Int(clusterAreaStart), clusterBytes: clusterSize))
             handle.seek(toFileOffset: physicalOffset)
             data.append(handle.readData(ofLength: clusterSize))
         }
@@ -642,18 +649,24 @@ enum EmaxIIParser {
     /// For EMX format: uses sample parameter table at 0x10200 for exact boundaries.
     /// For EB2 format: uses entropy scanning, returns single "Full Bank" entry.
     static func extractSampleData(from bankData: Data) -> BankSampleData? {
-        guard bankData.count >= EmaxIIFormat.headerSize else { return nil }
-        
-        let format = detectBankFormat(bankData)
-        
-        switch format {
-        case .emx:
-            return extractSampleData_EMX(from: bankData)
-        case .eb2:
-            return extractSampleData_EB2(from: bankData)
+        guard let bank = try? EmaxBank(data: bankData) else { return nil }
+        let voices = bank.presets.flatMap { $0.voices }
+        let entries = bank.samples.map { s -> BankSampleData.SampleEntry in
+            var pcm = Data(capacity: s.audio.count * 2)
+            for w in s.audio { let u = UInt16(bitPattern: w); pcm.append(UInt8(u & 0xFF)); pcm.append(UInt8(u >> 8)) }
+            let key = voices.first { $0.sampleIndex == s.id - 1 }?.originalKey ?? 39
+            return BankSampleData.SampleEntry(
+                index: s.id - 1,
+                name: String(format: "Sample %03d", s.id) + " · " + EmaxBank.keyName(key),
+                pcmData: pcm, sampleRate: s.sampleRate,
+                loopStart: s.sustainLoopOn ? s.sustainLoop.start : nil,
+                loopEnd: s.sustainLoopOn ? s.sustainLoop.end : nil,
+                rootKey: key + 21)
         }
+        let raw = entries.reduce(into: Data()) { $0.append($1.pcmData) }
+        return BankSampleData(samples: entries, rawPCM: raw, sampleDataOffset: EmaxBank.paramRAMSize)
     }
-    
+
     /// EMX format: use sample param table for precise per-sample extraction
     private static func extractSampleData_EMX(from data: Data) -> BankSampleData? {
         let numSamples = Int(data.readU16LE(at: EmaxIIFormat.numSamplesOffset))

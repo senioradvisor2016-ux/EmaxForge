@@ -98,7 +98,7 @@ final class ImageCreatorDictionaryTests: XCTestCase {
     }
 
     func testDiskSizes96MB() {
-        XCTAssertEqual(ImageCreator.diskSizes[96], 100_578_304)
+        XCTAssertEqual(ImageCreator.diskSizes[96], 100_528_128)
     }
 
     func testDiskSizes239MB() {
@@ -106,15 +106,15 @@ final class ImageCreatorDictionaryTests: XCTestCase {
     }
 
     func testDiskSizes481MB() {
-        XCTAssertEqual(ImageCreator.diskSizes[481], 503_940_096)
+        XCTAssertEqual(ImageCreator.diskSizes[481], 503_900_160)
     }
 
     func testDiskSizes633MB() {
-        XCTAssertEqual(ImageCreator.diskSizes[633], 663_189_504)
+        XCTAssertEqual(ImageCreator.diskSizes[633], 663_302_144)
     }
 
     func testDiskSizes962MB() {
-        XCTAssertEqual(ImageCreator.diskSizes[962], 1_007_880_704)
+        XCTAssertEqual(ImageCreator.diskSizes[962], 1_007_765_504)
     }
 
     func testDiskSizesAllArePositiveAndSectorAligned() {
@@ -124,40 +124,6 @@ final class ImageCreatorDictionaryTests: XCTestCase {
         }
     }
 
-    // MARK: - templates dictionary
-
-    func testTemplatesHasFiveEntries() {
-        XCTAssertEqual(ImageCreator.templates.count, 5)
-    }
-
-    func testTemplate96MBBankCount() {
-        XCTAssertEqual(ImageCreator.templates[96]?.bankCount, 111)
-    }
-
-    func testTemplate239MBBankCount() {
-        XCTAssertEqual(ImageCreator.templates[239]?.bankCount, 90)
-    }
-
-    func testTemplate96MBClusterAreaStartSector() {
-        XCTAssertEqual(ImageCreator.templates[96]?.clusterAreaStartSector, 120)
-    }
-
-    func testTemplate96MBBootSignature() {
-        XCTAssertEqual(ImageCreator.templates[96]?.bootSig1, 0xA1)
-        XCTAssertEqual(ImageCreator.templates[96]?.bootSig2, 0x93)
-    }
-
-    func testTemplate239MBClusterAreaStartSector() {
-        // header[0x20] = 0x62 = 98 in the main package
-        XCTAssertEqual(ImageCreator.templates[239]?.clusterAreaStartSector, 98)
-    }
-
-    func testAllTemplatesHavePositiveClusterSize() {
-        for (size, tmpl) in ImageCreator.templates {
-            XCTAssertGreaterThan(tmpl.clusterSize, 0,
-                                 "\(size)MB template must have positive clusterSize")
-        }
-    }
 }
 
 // MARK: - CatalogService structs

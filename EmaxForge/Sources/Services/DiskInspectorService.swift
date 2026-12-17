@@ -16,7 +16,7 @@ struct DiskHeaderInfo {
     let magic: String               // "EMX2"
     let imageSize: Int              // File size in bytes
     let diskSizeSectors: Int        // Total sectors computed from file size
-    let clusterSize: Int            // Bytes per cluster — from header[0x04], geometric fallback if zero
+    let clusterSize: Int            // Bytes per cluster — (64 << header[0x28]) * 512
     let totalClusters: Int          // header[0x24]
     let maxBanks: Int               // header[0x14]
     let bntOffset: UInt64           // byte offset of BNT area
@@ -125,9 +125,9 @@ enum DiskInspectorService {
         guard magic == "EMX2" else { throw InspectionError.invalidMagic(found: magic) }
 
         // Parse header fields
-        let headerClusterSize = Int(headerData.readU32LE(at: 0x04))  // cluster size in bytes (verified vs EMXP templates)
+        let headerClusterSize = EmaxIIDiskLayout.clusterBytes(header: headerData)  // from the cluster shift at 0x28
         let bntStartSector  = Int(headerData.readU32LE(at: 0x10))
-        let maxBanks        = Int(headerData.readU32LE(at: 0x14))
+        let maxBanks        = EmaxIIDiskLayout.bankSlots(header: headerData) - 1
         let fatSectors      = Int(headerData.readU32LE(at: 0x1C))
         let caStartSector   = Int(headerData.readU32LE(at: 0x20))
         let totalClusters   = Int(headerData.readU32LE(at: 0x24))
@@ -136,7 +136,7 @@ enum DiskInspectorService {
         let bootSig0 = headerData[0x1FE]
         let bootSig1 = headerData[0x1FF]
 
-        // Cluster size: prefer header[0x04] (the cluster-size field in all EMX2 disk headers,
+        // Cluster size from the cluster shift at header byte 0x28 (EmaxIIDiskLayout);
         // verified against EMXP templates). This matches BankExtractor, BankExporter, and OSManager.
         // Fall back to geometry only if header field is zero (corrupt/undefined).
         let diskSizeSectors     = fileSize / 512
@@ -216,7 +216,10 @@ enum DiskInspectorService {
                 name:           name,
                 startCluster:   startCluster,
                 clusterCount:   UInt16(chain.count),
-                sizeBytes:      chain.count * clusterSize,
+                sizeBytes:      EmaxIIDiskLayout.bankLength(clusterCount: Int(entry.readU16LE(at: 20)),
+                                                            lastSectors: Int(entry.readU16LE(at: 22)),
+                                                            lastBytes: Int(entry.readU16LE(at: 24)),
+                                                            clusterBytes: clusterSize) ?? chain.count * clusterSize,
                 fatChain:       chain,
                 fatChainValid:  valid,
                 flags:          flags
@@ -229,7 +232,7 @@ enum DiskInspectorService {
 
         if !osChain.isEmpty, clusterSize > 0 {
             let caByteOffset = UInt64(caStartSector) * 512
-            let firstOSOffset = caByteOffset + UInt64(osChain[0]) * UInt64(clusterSize)
+            let firstOSOffset = UInt64(EmaxIIDiskLayout.clusterOffset(osChain[0], dataStart: Int(caByteOffset), clusterBytes: clusterSize))
             try? handle.seek(toOffset: firstOSOffset)
             if let osData = try? handle.read(upToCount: min(clusterSize, 4096)) {
                 osVersionString = extractOSVersionString(from: osData)

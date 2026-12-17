@@ -67,25 +67,6 @@ final class ImageCreatorTests: XCTestCase {
         }
     }
 
-    // MARK: - Template presence
-
-    func testTemplateFilesExist() throws {
-        // Check common candidate locations for the template directory
-        let candidates = [
-            URL(fileURLWithPath: #file)
-                .deletingLastPathComponent()            // Tests/EmaxForgeTests/
-                .deletingLastPathComponent()            // Tests/
-                .deletingLastPathComponent()            // project root
-                .appendingPathComponent("EmaxForge/Resources/bootable_templates"),
-        ]
-        let dir = candidates.first { FileManager.default.fileExists(atPath: $0.path) }
-        guard let templateDir = dir else {
-            throw XCTSkip("Template directory not found — skipping template existence check")
-        }
-        let templates = try FileManager.default.contentsOfDirectory(atPath: templateDir.path)
-        XCTAssertFalse(templates.isEmpty, "Template directory should not be empty")
-    }
-
     // MARK: - SCSI filename format
 
     func testSCSIFilenameZeroPadded() {

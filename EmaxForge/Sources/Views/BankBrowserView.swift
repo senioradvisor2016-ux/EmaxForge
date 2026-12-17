@@ -16,6 +16,7 @@ struct BankBrowserView: View {
     }
     @State private var selectedBank: BankCatalogEntry?
     @State private var bankDetail: EmaxIIBankData?
+    @State private var decodedBank: EmaxBank?
     @State private var parseError: String?
     @State private var isLoading = true
     @State private var searchText = ""
@@ -738,6 +739,10 @@ struct BankBrowserView: View {
                     }
                 }
                 
+                if let bank = decodedBank {
+                    BankContentsView(bank: bank, bankName: entry.name)
+                }
+
                 // Sample Preview & List
                 if let sData = sampleData, !sData.samples.isEmpty {
                     samplePreviewSection(sData)
@@ -1173,11 +1178,13 @@ struct BankBrowserView: View {
         waveformSamples = []
         selectedSampleIndex = 0
         
+        decodedBank = nil
         guard let entry else { bankDetail = nil; return }
         DispatchQueue.global(qos: .userInitiated).async {
             guard let data = EmaxIIParser.readBankData(from: image.url, entry: entry, clusterSize: fs.clusterSize, clusterAreaStartSector: fs.clusterAreaStartSector) else { return }
             let detail = EmaxIIParser.parseBankData(data)
             let samples = EmaxIIParser.extractSampleData(from: data)
+            let decoded = try? EmaxBank(data: data)
             
             // Generate waveform for first sample on background thread
             let waveform: [Float]
@@ -1189,6 +1196,7 @@ struct BankBrowserView: View {
             
             DispatchQueue.main.async {
                 bankDetail = detail
+                decodedBank = decoded
                 sampleData = samples
                 waveformSamples = waveform
                 if let firstSample = samples?.samples.first {

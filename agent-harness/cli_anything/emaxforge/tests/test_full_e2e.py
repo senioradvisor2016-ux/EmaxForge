@@ -16,11 +16,6 @@ import unittest
 import os
 from pathlib import Path
 
-TEMPLATE_DIR = Path(__file__).parents[4] / "EmaxForge" / "Resources" / "bootable_templates"
-_TEMPLATE_SIZE_MAP = {96: "EMAXII_IMAGE_096.EZ2", 239: "EMAXII_IMAGE_239.EZ2",
-                      481: "EMAXII_IMAGE_481.EZ2", 633: "EMAXII_IMAGE_633.EZ2",
-                      962: "EMAXII_IMAGE_962.EZ2"}
-
 # ---------------------------------------------------------------------------
 # Helpers
 # ---------------------------------------------------------------------------
@@ -145,34 +140,11 @@ class TestHFEConversion(unittest.TestCase):
 class TestBootDiskVerification(unittest.TestCase):
 
     def _fake_disk(self, size_mb=239) -> Path:
-        """Write a minimal valid fake boot disk.
-        
-        Uses real boot templates when available (guarantees verify-boot passes).
-        Falls back to synthetic header for edge cases.
-        """
-        import struct
-        
-        # Try real template first
-        tmpl_name = _TEMPLATE_SIZE_MAP.get(size_mb)
-        if tmpl_name and TEMPLATE_DIR.exists():
-            tmpl_path = TEMPLATE_DIR / tmpl_name
-            if tmpl_path.exists():
-                tmp = tempfile.NamedTemporaryFile(suffix=".hda", delete=False)
-                tmp.write(tmpl_path.read_bytes())
-                tmp.close()
-                return Path(tmp.name)
-
-        # Fallback: synthetic
-        size_bytes = size_mb * 1024 * 1024
-        data = bytearray(size_bytes)
-        data[0x1FE] = 0x78
-        data[0x1FF] = 0x82
-        struct.pack_into("<H", data, 0x400, 0x8000)
-        struct.pack_into("<H", data, 0x402, 0x7FFF)
-        data[0x1000:0x1010] = b"EMAX II OS\x00\x00\x00\x00\x00\x00"
+        """Write a boot disk made by the EMXP-identical formatter (no templates)."""
+        from cli_anything.emaxforge.core import emax2_format as fmt
         tmp = tempfile.NamedTemporaryFile(suffix=".hda", delete=False)
-        tmp.write(bytes(data))
         tmp.close()
+        fmt.create_image(tmp.name, size_mb=size_mb)
         return Path(tmp.name)
 
     def test_verify_valid_disk_passes(self):

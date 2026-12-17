@@ -5,7 +5,7 @@ import Foundation
 /// Disk layout (verified against working disk, Mar 18 2026):
 ///   BNT: at sector header[0x10]*512 (NOT hardcoded 0x1000!)
 ///   FAT: ALWAYS at 0x400
-///   Cluster offset: ca_off + cluster * clusterSize  (0-based, verified vs EmaxIIFileSystem.swift)
+///   Cluster offset: data_start + (cluster - 1) * clusterSize  (clusters numbered from 1)
 struct BankExtractor {
 
     struct ExtractedBank {
@@ -79,16 +79,10 @@ struct BankExtractor {
             throw ExtractionError.invalidDisk("Not an EMAX II image (missing EMX2)")
         }
 
-        // Cluster size from header[0x04]. Do NOT require % 512 == 0 — the EMAX II format
-        // stores opaque byte-count values that may not be sector-aligned (e.g. 96 MB → 196352,
-        // % 512 = 256; 962 MB → 1969408, % 512 = 256). Trust if non-zero and ≤ 4 MB.
-        let rawCS = Int(headerData.readU32LE(at: 0x04))
-        guard rawCS > 0 && rawCS <= 4_194_304 else {
-            throw ExtractionError.invalidDisk("Invalid cluster size in header: \(rawCS)")
-        }
-        let clusterSize     = rawCS
+        // Cluster size from the cluster shift at header byte 0x28 (0x04 is the usable sector count).
+        let clusterSize     = EmaxIIDiskLayout.clusterBytes(header: headerData)
         let bntStartSector  = headerData.readU32LE(at: 0x10)
-        let maxBanks        = Int(headerData.readU32LE(at: 0x14))
+        let maxBanks        = EmaxIIDiskLayout.bankSlots(header: headerData) - 1
         let fatSectors      = Int(headerData.readU32LE(at: 0x1C))
         let caStartSector   = headerData.readU32LE(at: 0x20)
         let totalClusters   = Int(headerData.readU32LE(at: 0x24))
@@ -170,9 +164,8 @@ struct BankExtractor {
             let readChain = chain
 
             for cluster in readChain {
-                // 0-based cluster addressing (verified against EmaxIIFileSystem.swift):
-                // cluster n → caOffset + n * clusterSize
-                let offset = caOffset + UInt64(cluster) * UInt64(clusterSize)
+                // Clusters are numbered from 1: cluster n → data start + (n-1) * clusterSize
+                let offset = UInt64(EmaxIIDiskLayout.clusterOffset(cluster, dataStart: Int(caOffset), clusterBytes: clusterSize))
                 handle.seek(toFileOffset: offset)
                 guard let chunkData = try? handle.read(upToCount: clusterSize),
                       chunkData.count == clusterSize else {
@@ -183,6 +176,13 @@ struct BankExtractor {
             }
 
             guard !bankData.isEmpty else { continue }
+            if let exact = EmaxIIDiskLayout.bankLength(clusterCount: Int(entry.readU16LE(at: 20)),
+                                                       lastSectors: Int(entry.readU16LE(at: 22)),
+                                                       lastBytes: Int(entry.readU16LE(at: 24)),
+                                                       clusterBytes: clusterSize),
+               exact < bankData.count {
+                bankData = bankData.prefix(exact)
+            }
 
             banks.append(ExtractedBank(
                 name:         name,
@@ -208,7 +208,7 @@ struct BankExtractor {
 
     /// Save extracted bank to .EB2 file
     static func saveBankToFile(bank: ExtractedBank, outputURL: URL) throws {
-        try bank.data.write(to: outputURL)
+        try EmaxIIDiskLayout.bankForFile(bank.data).write(to: outputURL)
         print("💾 Saved: \(bank.name) → \(outputURL.path)")
     }
 }

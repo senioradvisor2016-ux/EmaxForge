@@ -32,6 +32,7 @@ cp EmaxForge/Resources/emax2_banktable_*.bin .build/EmaxForge.app/Contents/Resou
 cp EmaxForge/Resources/emax2_boot_catalog.bin .build/EmaxForge.app/Contents/Resources/ 2>/dev/null || true
 cp EmaxForge/Resources/emax2_os.bin .build/EmaxForge.app/Contents/Resources/ 2>/dev/null || true
 
+
 # Copy Info.plist
 cp EmaxForge/Resources/Info.plist .build/EmaxForge.app/Contents/
 
