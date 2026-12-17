@@ -36,7 +36,7 @@ Keys in SysEx are 0–87 (MIDI note − 21). Level: 0 = primary, 1 = secondary, 
 |---|---|---|
 | `F0 18 02 1A lo hi ll nn vv F7` | Change voice parameter `nn` to `vv` for the voices on keys lo–hi (0 57 = whole keyboard), level ll | Verified 2026-12-17: filter cutoff sweep on keys 29–41, every write answered with Ready (`F0 18 02 38 F7`), read-back matched, restored to 116. About 8 writes/s used. |
 | `F0 18 02 1B pp nn vv F7` | Change preset parameter (pp 127 = current preset) | Spec |
-| `F0 18 02 1E pp F7` | Change current preset | Spec |
+| `F0 18 02 1E pp F7` | Change current preset | Verified 2026-12-17 (Misc Info shows the new preset) |
 | `F0 18 02 10 bb F7` | Load bank bb from disk (0 floppy, 1–99 hard disk) | Spec |
 
 The EMAX does **no range checks** on 1A/1B. Send only values inside the ranges below.
@@ -138,5 +138,9 @@ Position and Continue. It sends Song Select, clock, start and stop itself.
 - HD bank load: PC <HD Bank key preset> then PC <bank 0–99>, or SysEx 10.
 - Supermode = 16-channel multitimbral via the 16 sequencer presets.
 - Controllers 0–31 are sent and received; sustain = CC64.
+
+Preset param 17 answers without a value byte (`F0 18 02 31 pp 11 F7`); unused params may do the same.
+
+Full dump of all presets and voices to JSON: `Scripts/emax2_dump.py` (about 4 s for one preset).
 
 Probe script: `Scripts/emax2_sysex_probe.py` (read-only requests only).
