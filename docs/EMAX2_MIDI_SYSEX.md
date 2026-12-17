@@ -144,3 +144,13 @@ Preset param 17 answers without a value byte (`F0 18 02 31 pp 11 F7`); unused pa
 Full dump of all presets and voices to JSON: `Scripts/emax2_dump.py` (about 4 s for one preset).
 
 Probe script: `Scripts/emax2_sysex_probe.py` (read-only requests only).
+
+## Exploration 2026-12-17 (beyond the spec)
+
+- **Sample info (03)** answers: `F0 18 02 33 kk ll rate <sustain loop start/end, release loop start/end, 3×7 bits each> flags F7`. Verified.
+- **Crossfade info (04)** gave no answer for key 33, 0, or with an extra level byte.
+- **MMA sample dump** `F0 7E 00 03 kk ll F7` starts a real 16-bit dump: header `F0 7E 00 01 kk ll 10 <period 3 bytes> <length 3 bytes> <loop start> <loop end> <loop type> F7`, then 125-byte data packets that must be ACKed (`F0 7E 00 7F pp F7`). It cancelled itself after about 6 packets in one try, so the ACK timing needs work. Key 33's sample is 181 288 samples, about 3 minutes over MIDI. Cancel with `F0 7E 00 7D 00 F7`; the EMAX was Ready again afterwards.
+- **Parameter numbers past the tables** (voice 54–127, preset 69–127) answer, but the values look like neighbouring memory, not real parameters. Values ≥ 0x80 come back with the value byte missing (e.g. preset param 17). Do not write to these.
+- **The OS (emax2_os.bin, rev 2.14, NS32008 code; `objdump -m ns32k:32532`)** has the SysEx dispatch as a `casew` at file offset 0x22080 with 37 entries, commands 00–24. Unused commands 09, 0D and 0E share one handler, which matches the spec. Handlers 21 (time-out) and 22 (misc info: tune − 16, supermode bits) match the spec too. Two commands are not in the spec:
+  - **23**: sets bits 0–1 of a hardware control register, calls a routine, then clears them. Probably a port or speed switch. Not tried.
+  - **24 kk ll**: looks up the sample and sends an MMA dump header (`F0 7E ch 01 …`) without data. Tried; no answer, so the caller probably limits commands to 00–22.
