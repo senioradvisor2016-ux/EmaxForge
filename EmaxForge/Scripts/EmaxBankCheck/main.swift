@@ -50,6 +50,41 @@ case "build":
         let diffs = zip(out, ref).enumerated().filter { $0.element.0 != $0.element.1 }.map { $0.offset }
         fail("build \(args[2]): \(out.count) vs \(ref.count) bytes, first diffs \(diffs.prefix(8).map { String($0, radix: 16) })")
     } else { print("build \((args[2] as NSString).lastPathComponent): identical to EMXP") }
+case "stats":
+    for path in args[2...] {
+        guard let b = try? EmaxBank(data: Data(contentsOf: URL(fileURLWithPath: path))) else { print(path, "unreadable"); continue }
+        let rates = Dictionary(grouping: b.samples, by: { $0.sampleRate }).mapValues { $0.count }.sorted { $0.key > $1.key }
+        let size = (try? Data(contentsOf: URL(fileURLWithPath: path)).count) ?? 0
+        print((path as NSString).lastPathComponent, "file", size, "words", b.sampleWords, "presets", b.usedPresets.map { $0.name }.joined(separator: "|"),
+              "samples", b.samples.count, "rates", rates.map { "\($0.key):\($0.value)" }.joined(separator: ","))
+    }
+case "fit":
+    let src = try EmaxBank(data: Data(contentsOf: URL(fileURLWithPath: args[2])))
+    let mb = args.count > 3 ? Int(args[3]) ?? 2 : 2
+    let result = EmaxBankFitter.fit(src, megabytes: mb, minRate: args.count > 5 ? Int(args[5]) ?? 15625 : 15625)
+    if !result.skipped.isEmpty { print("skipped", result.skipped.joined(separator: "|")) }
+    for (i, b) in result.banks.enumerated() {
+        let data = try b.serialized()
+        let back = try EmaxBank(data: data)
+        let rates = Dictionary(grouping: back.samples, by: { $0.sampleRate }).mapValues { $0.count }.sorted { $0.key > $1.key }
+        print("bank \(i + 1): words \(back.sampleWords) cap \(EmaxBankFitter.capacityWords(megabytes: mb)) presets \(back.usedPresets.count) samples \(back.samples.count) rates \(rates.map { "\($0.key):\($0.value)" }.joined(separator: ","))")
+        if back.sampleWords > EmaxBankFitter.capacityWords(megabytes: mb) { fail("too big") }
+        if args.count > 4, args[4] != "-" { try data.write(to: URL(fileURLWithPath: args[4] + "_\(i + 1).EB2")) }
+    }
+case "report":
+    let b = try EmaxBank(data: Data(contentsOf: URL(fileURLWithPath: args[2])))
+    print(EmaxBankReport.text(b, name: (args[2] as NSString).lastPathComponent))
+    print(EmaxBankReport.csv(b))
+case "dump":
+    let b = try EmaxBank(data: Data(contentsOf: URL(fileURLWithPath: args[2])))
+    print("samples", b.samples.count, b.samples.map { "\($0.id):\($0.audio.count)@\($0.sampleRate)" }.joined(separator: " "))
+    for p in b.usedPresets {
+        print("P\(p.id) '\(p.name)' zones \(p.zones.count) voices \(p.voices.count) params \(p.params.map { String(format: "%02x", $0) }.joined())")
+        print("  keymap", p.keyMap.map(String.init).joined(separator: ","))
+        print("  zones", p.zones.map { "\($0.flags)/\($0.primary.map(String.init) ?? "-")/\($0.secondary.map(String.init) ?? "-")" }.joined(separator: " "))
+        print("  voices", p.voices.map { "k\($0.originalKey)s\($0.sampleIndex)" }.joined(separator: " "))
+        if !p.extra.isEmpty { print("  extra", p.extra.count) }
+    }
 case "selftest":
     // Fixtures: WAVs made for the test and the banks EMXP 3.11.5 built from them (basic
     // WAV-to-Sampler conversion, batch, EMAX-II bank file), 2026-12-17.

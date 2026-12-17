@@ -740,7 +740,7 @@ struct BankBrowserView: View {
                 }
                 
                 if let bank = decodedBank {
-                    BankContentsView(bank: bank)
+                    BankContentsView(bank: bank, bankName: entry.name)
                 }
 
                 // Sample Preview & List

@@ -3,5 +3,5 @@
 set -e
 cd "$(dirname "$0")/../.."
 BIN="${TMPDIR:-/tmp}/emaxbankcheck"
-swiftc -O -o "$BIN" Sources/Models/EmaxBank.swift Sources/Services/EmaxBankBuilder.swift Scripts/EmaxBankCheck/main.swift
+swiftc -O -o "$BIN" Sources/Models/EmaxBank.swift Sources/Services/EmaxBankBuilder.swift Sources/Services/EmaxBankReport.swift Scripts/EmaxBankCheck/main.swift
 "$BIN" "$@"
