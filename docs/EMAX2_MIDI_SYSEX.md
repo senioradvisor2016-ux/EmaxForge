@@ -154,3 +154,20 @@ Probe script: `Scripts/emax2_sysex_probe.py` (read-only requests only).
 - **The OS (emax2_os.bin, rev 2.14, NS32008 code; `objdump -m ns32k:32532`)** has the SysEx dispatch as a `casew` at file offset 0x22080 with 37 entries, commands 00–24. Unused commands 09, 0D and 0E share one handler, which matches the spec. Handlers 21 (time-out) and 22 (misc info: tune − 16, supermode bits) match the spec too. Two commands are not in the spec:
   - **23**: sets bits 0–1 of a hardware control register, calls a routine, then clears them. Probably a port or speed switch. Not tried.
   - **24 kk ll**: looks up the sample and sends an MMA dump header (`F0 7E ch 01 …`) without data. Tried; no answer, so the caller probably limits commands to 00–22.
+
+## Sample transfer over MIDI (verified 2026-12-17)
+
+`Scripts/emax2_sample.py info|get|put KEY [file.wav] [--sec]`:
+- **get**: EMAX → 16-bit WAV. Key 46 (12 974 samples, 27 778 Hz) took 15 s, no re-sent packets.
+- **put**: WAV → EMAX via MMA dump header + packets. The EMAX answers the header with WAIT, then ACK,
+  and puts the sample on that key in the current preset (needs a non-empty preset and free RAM).
+- Round trip verified: key 46 downloaded, uploaded to empty key 0, downloaded again: all 12 974
+  samples identical.
+- Speed: about 50 ms per packet of 40 samples → about 40 s per second of 31 kHz audio.
+
+**Why earlier tries cancelled:** something else was sending to the UM-ONE at the same time (ES-9
+Console's Out 8 LFO drives an MKS-7 parameter as Roland SysEx `F0 41 32 02 05 vv F7`, ~18/s, even
+with the transport stopped). Normal requests survive that, but the EMAX cancels a dump as soon as a
+foreign message arrives between handshakes. With the LFO depth at 0 every transfer worked. The script
+checks for foreign traffic first (by switching the EMAX's MIDI port to Thru for 1.5 s, preset param
+38, then back) and refuses to start if it sees any.
