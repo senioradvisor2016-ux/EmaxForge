@@ -178,11 +178,14 @@ Values are masked to the field width, so a too-large value wraps instead of spil
 ### Field widths (bits) from the tables
 Voice (0xFA73): 0–4: 5 · 5, 6: 7 · 7, 8: 4 · 9: special (stored −16, 5 bit signed) · 10–16: 4 ·
 17–24: 1 · 25: 7 · **26, 27: no field (descriptor 0)** · 28: 7 · 29, 30: 4 · 31, 32: 7 · 33: special
-(stored −50, full byte) · 34: 7 · **35–38: no field** · 39–43: 5 · 44: 5 · 45, 46: 1 · 47–50: 4 ·
-51: 6 · 52: 5 · 53: 1 · 54–59: 6/7 (not in the spec).
+(stored −50, full byte) · 34: 7 · **35–38: no field** · 39–44: 5 · 45, 46: 1 · 47–50: 4 · 51: 6 ·
+52: 5 · 53: 1 · 54–59: 6 (not in the spec).
 Preset (0xFAAF): even 0–22: 7 (name characters), odd 1–23: no field · 24–32: 4 · 33–39: 1 ·
-40–45: 7 · 46: 3 · 47, 48: 7 · 49: 4 · 50: 3 · 51: 1 · 52: 3 · 53: 2 · 54, 55: 1 · 56, 57: 4 ·
-58–60: 7 · 61: 4 · 64: 4 · 65: 3 · 67, 68: 4 · 70, 74: 1 · 73: 4 · 77: 3 · 78: 5.
+40–45: 6 · 46: 2 · 47, 48: 7 · 49: 4 · 50: 3 · 51: 1 · 52: 3 · 53: 2 · 54, 55: 1 · 56, 57: 4 ·
+58–60: 7 · 61: 3 · 64: 4 · 65: 2 · 67, 68: 4 · 73: 4 · 77: 3 · 78: 5 · 62, 63, 66, 69–72, 74–76, 79: no field.
+
+Every parameter EMAX II Remote 1.6.9 sends fits these widths and its key range is 0–87, so none of
+the missing checks is hit today.
 
 ## Open questions
 
