@@ -153,7 +153,16 @@ are cheap while overlay 8 stays. Pressing a menu button on the EMAX loads that m
 - 128 bytes is about 41 ms of a full MIDI stream. Anything that keeps the main loop busy longer
   (overlay disk read, a 1A edit over many keys, bank loading) while notes, clock and SysEx keep
   arriving drops notes and can cut sound. This is a likely cause of the "no sound" episodes seen
-  while turning filter/ADSR knobs during playback (Guess: not measured on hardware).
+  while turning filter/ADSR knobs during playback.
+
+**Measured on Peter's EMAX II (rev 2.14, ZuluSCSI boot disk, UM-ONE), 2026-12-18:**
+- Read request (`01 7F 00`) with overlay 8 loaded: 6–8 ms to the answer. First request after
+  pressing DYNAMIC PROC on the panel: 85–94 ms (the overlay read from disk).
+- Held note + read request + 200 × `FE` + Ready request, right after DYNAMIC PROC: the read was
+  answered, the Ready request was lost and the held note stopped early (All Notes Off). The same
+  test with overlay 8 already loaded: both answered, the note held.
+- EMAX II Remote 1.6.10 therefore sends Misc Info (`02`) before the first edit after 1 s without
+  SysEx and waits for its answer, and refuses any E-mu SysEx outside the OS's tables.
 
 ### Handlers (overlay 8, RAM addresses)
 | cmd | Handler | What the code does |
