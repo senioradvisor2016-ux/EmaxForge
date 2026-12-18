@@ -127,6 +127,63 @@ spare disk image.
 EMXP builds its `.EMX` from the floppy like this: 0x00000–0x2DFFF as is, the 0x35000 block at
 0x2E000, zeros, then 0xB8000–0xC7FFF at 0x31000 (total 0x41000 bytes).
 
+## Round 2: what happens to a SysEx command inside the EMAX (Code)
+
+### Overlay load on every command after panel use
+After the resident parser has a complete message (any command except 08), it calls the overlay
+loader (RAM 0x176B9, table at 0x1764C, entry 18 = overlay 8) and then the dispatcher `casew` at RAM
+0xF380 in overlay 8. The loader (0x17735) does nothing if overlay 8 is already in the window.
+Otherwise it fetches 12 KB:
+- boot from hard disk: opens the OS on the SCSI boot drive and reads 0x3000 bytes at
+  `0x7000 + n*0x3000` (RAM 0x18BF8);
+- boot from floppy: reads 24 sectors from the floppy at `56 + n*24`, so the boot floppy must stay in;
+- a third mode copies from RAM at 0x4A000 + n*0x3000 (overlays cached in RAM; when that is used is
+  not traced).
+Then it checks the 16-byte `Emax II rev 2.14` header ("Different Software Rev!" if not).
+So the first SysEx command after someone used a panel menu costs one disk read. Further commands
+are cheap while overlay 8 stays. Pressing a menu button on the EMAX loads that menu's overlay again.
+
+### MIDI input buffer: 128 bytes, overflow = All Notes Off
+- The receive interrupt (RAM 0x12D7B) reads the 6850 status at 0xA8028. A byte with a framing,
+  overrun or parity error is thrown away without a trace.
+- Good bytes go into a 128-byte ring (RAM 0x133B5, write index 0x133B3, read index 0x133B4).
+  The main loop empties it; SysEx is parsed there, not in the interrupt.
+- When the ring fills up (write index catches the read index) it calls RAM 0x16374, which sends
+  **All Notes Off on all 16 channels**. The ring then looks empty, so the 128 queued bytes are lost.
+- 128 bytes is about 41 ms of a full MIDI stream. Anything that keeps the main loop busy longer
+  (overlay disk read, a 1A edit over many keys, bank loading) while notes, clock and SysEx keep
+  arriving drops notes and can cut sound. This is a likely cause of the "no sound" episodes seen
+  while turning filter/ADSR knobs during playback (Guess: not measured on hardware).
+
+### Handlers (overlay 8, RAM addresses)
+| cmd | Handler | What the code does |
+|---|---|---|
+| 00 | 0xF3CE | answers `30 kk ll nn vv`; looks up the field through the voice table at 0xFA73[nn]; 9 (tuning) and 33 (filter env amount) are special-cased |
+| 01 | 0xF441 | answers `31 pp nn vv`; pp 127 = current preset; preset table at 0xFAAF[nn] |
+| 02 | 0xF46E | answers `32 …`; free sample RAM capped at 2^21−1 |
+| 05/06 | 0xF577/0xF581 | answers `35/36` + 88 voice numbers |
+| 08 | 0xF9E1 | Ready `F0 18 02 38 F7` (all write commands end here too) |
+| 09, 0D, 0E | 0xF9D7 | nothing |
+| 1A | 0xF6CD | for every key lo..hi (unsigned, inclusive): level ≠1 → primary voice, level ≠0 → secondary voice; writes the field; then Ready |
+| 1B | 0xF740 | pp 127 = current; an empty preset is skipped but still answers Ready |
+| 1E | 0xF7C3 | change preset, Ready |
+| 21 | 0xF80B | handshake time-out = n × 166 700 + 7 loop counts |
+| 22 | 0xF81F | writes master tune (byte − 16) and the supermode/overflow/arp-clock bits: the write form of 02 |
+
+**No range checks anywhere:** the key (index into an 88-byte map), the parameter number (index into
+a 60-entry voice table or an 80-entry preset table) and the preset number (index into the preset
+pointer table) are used as they come. Out-of-range numbers read or write neighbouring memory.
+Values are masked to the field width, so a too-large value wraps instead of spilling over.
+
+### Field widths (bits) from the tables
+Voice (0xFA73): 0–4: 5 · 5, 6: 7 · 7, 8: 4 · 9: special (stored −16, 5 bit signed) · 10–16: 4 ·
+17–24: 1 · 25: 7 · **26, 27: no field (descriptor 0)** · 28: 7 · 29, 30: 4 · 31, 32: 7 · 33: special
+(stored −50, full byte) · 34: 7 · **35–38: no field** · 39–43: 5 · 44: 5 · 45, 46: 1 · 47–50: 4 ·
+51: 6 · 52: 5 · 53: 1 · 54–59: 6/7 (not in the spec).
+Preset (0xFAAF): even 0–22: 7 (name characters), odd 1–23: no field · 24–32: 4 · 33–39: 1 ·
+40–45: 7 · 46: 3 · 47, 48: 7 · 49: 4 · 50: 3 · 51: 1 · 52: 3 · 53: 2 · 54, 55: 1 · 56, 57: 4 ·
+58–60: 7 · 61: 4 · 64: 4 · 65: 3 · 67, 68: 4 · 70, 74: 1 · 73: 4 · 77: 3 · 78: 5.
+
 ## Open questions
 
 - The boot header fields at 0x000/0x080 beyond the addresses and sizes above.
